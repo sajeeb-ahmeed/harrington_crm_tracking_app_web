@@ -249,7 +249,8 @@ await check("production packages use ABI targeting, R8, resource shrinking, and 
     read("src/screens/DiscoverScreen.tsx"),
     read("src/components/FieldBottomNav.tsx"),
   ]);
-  assert.match(eas, /"production-apk"[\s\S]*?"HARRINGTON_ANDROID_ABIS":\s*"arm64-v8a"/);
+  // The direct-download APK must install on 32-bit and 64-bit phones.
+  assert.match(eas, /"production-apk"[\s\S]*?"HARRINGTON_ANDROID_ABIS":\s*"armeabi-v7a,arm64-v8a"/);
   assert.match(hardening, /android\.enableMinifyInReleaseBuilds["']?:\s*["']true/);
   assert.match(hardening, /android\.enableShrinkResourcesInReleaseBuilds["']?:\s*["']true/);
   assert.match(hardening, /expo\.useLegacyPackaging["']?:\s*["']true/);

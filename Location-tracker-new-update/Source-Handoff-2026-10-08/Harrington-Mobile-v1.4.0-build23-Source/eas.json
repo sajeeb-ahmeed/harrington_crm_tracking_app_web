@@ -46,7 +46,7 @@
       },
       "env": {
         "EXPO_PUBLIC_BASE_URL": "https://marketing.harrington.international",
-        "HARRINGTON_ANDROID_ABIS": "arm64-v8a"
+        "HARRINGTON_ANDROID_ABIS": "armeabi-v7a,arm64-v8a"
       }
     }
   },
