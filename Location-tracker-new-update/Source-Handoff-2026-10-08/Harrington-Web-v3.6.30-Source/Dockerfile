@@ -19,7 +19,9 @@ FROM node:22-bookworm AS deps
 WORKDIR /app
 COPY package.json package-lock.json ./
 # Full install (devDependencies included): the build needs typescript/esbuild.
-RUN npm ci --no-audit --no-fund
+# --include=dev forces devDeps even if NODE_ENV=production leaks into the
+# build environment (Coolify warns it skips devDeps otherwise).
+RUN npm ci --no-audit --no-fund --include=dev
 
 # ---------- Stage 2: build ----------
 FROM node:22-bookworm AS builder
