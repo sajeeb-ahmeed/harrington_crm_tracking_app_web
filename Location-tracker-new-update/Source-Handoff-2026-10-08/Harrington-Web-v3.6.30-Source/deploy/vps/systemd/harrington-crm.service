@@ -1,0 +1,30 @@
+[Unit]
+Description=Harrington CRM (web, field app API, realtime)
+After=network-online.target mysql.service mariadb.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=harrington
+Group=harrington
+WorkingDirectory=/opt/harrington/current
+Environment=NODE_ENV=production
+# Secrets live outside the release folder so a redeploy never loses them.
+ExecStart=/usr/bin/node --env-file=/opt/harrington/shared/.env.local app.js
+# ONE process only. Live-location events are pushed by the same process that
+# receives the upload; several processes (PM2 cluster, multiple services)
+# would make the admin map miss movements.
+Restart=always
+RestartSec=3
+TimeoutStopSec=20
+KillSignal=SIGTERM
+LimitNOFILE=65535
+# Hardening
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=full
+ProtectHome=true
+ReadWritePaths=/opt/harrington/shared
+
+[Install]
+WantedBy=multi-user.target

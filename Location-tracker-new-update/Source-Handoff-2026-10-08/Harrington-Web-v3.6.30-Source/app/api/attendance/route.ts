@@ -102,6 +102,7 @@ async function resumeOnSameDevice(input: {
         reason: "Work session restored on its registered device.",
       },
       userAgent: input.userAgent,
+      allowHistorical: true,
     });
   } catch {
     // The session is already restored; a rejected restore point is not fatal.
@@ -399,6 +400,11 @@ export async function POST(request: Request) {
               reason: attendanceCheckpointReason(body.notes, geo.accuracy, "check-in", checkInClockAdjusted),
             },
             userAgent: request.headers.get("user-agent") || "",
+            // The fix was already checked against the request's arrival time
+            // (anchorGeoToEventTime). Re-checking freshness here, after
+            // database work or deadlock retries on a busy server, failed
+            // valid check-ins with HTTP 500.
+            allowHistorical: true,
           });
           return attendance.toObject();
         });

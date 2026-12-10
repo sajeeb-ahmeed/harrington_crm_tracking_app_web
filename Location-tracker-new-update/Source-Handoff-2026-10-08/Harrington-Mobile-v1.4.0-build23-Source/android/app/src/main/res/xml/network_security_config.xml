@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  HTTPS only. Besides the phone's own trusted roots, trust the Let's Encrypt
+  roots (ISRG Root X1/X2). Android 7.0 (API 24, this app's minimum) does not
+  ship ISRG Root X1, so on those phones a Let's Encrypt certificate on the VPS
+  made every request fail with a generic network error.
+-->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="false">
+        <trust-anchors>
+            <certificates src="system" />
+            <certificates src="@raw/isrg_root_x1" />
+            <certificates src="@raw/isrg_root_x2" />
+        </trust-anchors>
+    </base-config>
+</network-security-config>

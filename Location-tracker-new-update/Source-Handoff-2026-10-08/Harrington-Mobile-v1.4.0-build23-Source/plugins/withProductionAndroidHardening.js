@@ -22,6 +22,10 @@ module.exports = function withProductionAndroidHardening(config) {
   config = withAndroidManifest(config, (config) => {
     const manifest = config.modResults.manifest;
     manifest.$ = manifest.$ || {};
+    for (const application of manifest.application || []) {
+      application.$ = application.$ || {};
+      application.$["android:networkSecurityConfig"] = "@xml/network_security_config";
+    }
     manifest.$["xmlns:tools"] = manifest.$["xmlns:tools"] || "http://schemas.android.com/tools";
     manifest["uses-permission"] = (manifest["uses-permission"] || []).filter(
       (entry) => !BLOCKED_PERMISSIONS.has(entry?.$?.["android:name"]),
@@ -116,158 +120,27 @@ configurations.configureEach {
       "field",
     );
     await fs.mkdir(sourceDir, { recursive: true });
-    await fs.writeFile(
+    // The module lives as a real Kotlin file next to this plugin. It used to be
+    // an inline copy here, which drifted from the fixed source: a cloud build
+    // (which regenerates android/) silently shipped the old module.
+    await fs.copyFile(
+      path.join(__dirname, "android", "WorkSessionServiceModule.kt"),
       path.join(sourceDir, "WorkSessionServiceModule.kt"),
-      `package com.harrington.field
-
-import android.app.ActivityManager
-import android.app.ApplicationExitInfo
-import android.content.Context
-import android.content.Intent
-import android.net.Uri
-import android.os.Build
-import android.os.BatteryManager
-import android.os.PowerManager
-import android.provider.Settings
-import com.facebook.react.bridge.Arguments
-import com.facebook.react.bridge.Promise
-import com.facebook.react.bridge.ReactApplicationContext
-import com.facebook.react.bridge.ReactContextBaseJavaModule
-import com.facebook.react.bridge.ReactMethod
-
-class WorkSessionServiceModule(
-  reactContext: ReactApplicationContext,
-) : ReactContextBaseJavaModule(reactContext) {
-  override fun getName() = "HarringtonWorkSessionService"
-
-  private val preferences
-    get() = reactApplicationContext.getSharedPreferences(
-      WorkSessionRecoveryReceiver.PREFERENCES_NAME,
-      Context.MODE_PRIVATE,
-    )
-
-  @ReactMethod
-  fun stopLocationService(promise: Promise) {
-    val intent = Intent().setClassName(
-      reactApplicationContext,
-      "expo.modules.location.services.LocationTaskService",
-    )
-    promise.resolve(reactApplicationContext.stopService(intent))
-  }
-
-  @ReactMethod
-  fun setWorkSessionState(active: Boolean, trackingSessionId: String?, promise: Promise) {
-    val now = System.currentTimeMillis()
-    preferences.edit()
-      .putBoolean(WorkSessionRecoveryReceiver.KEY_WORK_SESSION_ACTIVE, active)
-      .putString(WorkSessionRecoveryReceiver.KEY_TRACKING_SESSION_ID, trackingSessionId)
-      .putLong(if (active) "lastTrackingActivatedAt" else "lastTrackingStoppedAt", now)
-      .apply {
-        if (active) putBoolean(WorkSessionRecoveryReceiver.KEY_RECOVERY_PENDING, false)
-      }
-      .apply()
-    promise.resolve(true)
-  }
-
-  @ReactMethod
-  fun recordComplianceIncident(reason: String, promise: Promise) {
-    preferences.edit()
-      .putString("lastComplianceIncidentReason", reason.take(120))
-      .putLong("lastComplianceIncidentAt", System.currentTimeMillis())
-      .apply()
-    promise.resolve(true)
-  }
-
-  @ReactMethod
-  fun acknowledgeProcessExit(timestamp: Double, promise: Promise) {
-    preferences.edit().putLong("lastHandledProcessExitAt", timestamp.toLong()).apply()
-    promise.resolve(true)
-  }
-
-  @ReactMethod
-  fun requestBatteryOptimizationExemption(promise: Promise) {
-    if (isBatteryOptimizationExempt()) {
-      promise.resolve(true)
-      return
-    }
-    try {
-      val intent = Intent(
-        Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
-        Uri.parse("package:\${reactApplicationContext.packageName}"),
-      ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-      reactApplicationContext.startActivity(intent)
-      promise.resolve(false)
-    } catch (_: Exception) {
-      val fallback = Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
-        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-      reactApplicationContext.startActivity(fallback)
-      promise.resolve(false)
-    }
-  }
-
-  @ReactMethod
-  fun openApplicationSettings(promise: Promise) {
-    val intent = Intent(
-      Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
-      Uri.parse("package:\${reactApplicationContext.packageName}"),
-    ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-    reactApplicationContext.startActivity(intent)
-    promise.resolve(true)
-  }
-
-  @ReactMethod
-  fun getReliabilityStatus(promise: Promise) {
-    try {
-      val activityManager = reactApplicationContext.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
-      val result = Arguments.createMap().apply {
-        putBoolean("batteryOptimizationExempt", isBatteryOptimizationExempt())
-        putBoolean("backgroundRestricted", Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && activityManager.isBackgroundRestricted)
-        putBoolean("workSessionActive", preferences.getBoolean(WorkSessionRecoveryReceiver.KEY_WORK_SESSION_ACTIVE, false))
-        putString("trackingSessionId", preferences.getString(WorkSessionRecoveryReceiver.KEY_TRACKING_SESSION_ID, null))
-        putBoolean("recoveryPending", preferences.getBoolean(WorkSessionRecoveryReceiver.KEY_RECOVERY_PENDING, false))
-        putDouble("lastBootAt", preferences.getLong("lastBootAt", 0L).toDouble())
-        putDouble("lastPackageReplacedAt", preferences.getLong("lastPackageReplacedAt", 0L).toDouble())
-        putDouble("lastRecoverySignalAt", preferences.getLong("lastRecoverySignalAt", 0L).toDouble())
-        putDouble("lastTrackingActivatedAt", preferences.getLong("lastTrackingActivatedAt", 0L).toDouble())
-        putDouble("lastTrackingStoppedAt", preferences.getLong("lastTrackingStoppedAt", 0L).toDouble())
-        putDouble("lastComplianceIncidentAt", preferences.getLong("lastComplianceIncidentAt", 0L).toDouble())
-        putDouble("lastHandledProcessExitAt", preferences.getLong("lastHandledProcessExitAt", 0L).toDouble())
-        putString("lastComplianceIncidentReason", preferences.getString("lastComplianceIncidentReason", null))
-        putInt("androidApiLevel", Build.VERSION.SDK_INT)
-        val batteryManager = reactApplicationContext.getSystemService(Context.BATTERY_SERVICE) as BatteryManager
-        val powerManager = reactApplicationContext.getSystemService(Context.POWER_SERVICE) as PowerManager
-        putInt("batteryLevelPercent", batteryManager.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY))
-        putBoolean("powerSaveMode", powerManager.isPowerSaveMode)
-        putBoolean("locationServiceRunning", activityManager.getRunningServices(Int.MAX_VALUE).any {
-          it.service.className == "expo.modules.location.services.LocationTaskService"
-        })
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-          activityManager.getHistoricalProcessExitReasons(reactApplicationContext.packageName, 0, 1)
-            .firstOrNull()?.let { exit ->
-              putMap("lastProcessExit", Arguments.createMap().apply {
-                putInt("reason", exit.reason)
-                putDouble("timestamp", exit.timestamp.toDouble())
-                putInt("importance", exit.importance)
-                putString("description", exit.description?.toString()?.take(240))
-                putBoolean("userRequested", exit.reason == ApplicationExitInfo.REASON_USER_REQUESTED)
-              })
-            }
-        }
-      }
-      promise.resolve(result)
-    } catch (error: Exception) {
-      promise.reject("RELIABILITY_STATUS_FAILED", error)
-    }
-  }
-
-  private fun isBatteryOptimizationExempt(): Boolean {
-    val powerManager = reactApplicationContext.getSystemService(Context.POWER_SERVICE) as PowerManager
-    return powerManager.isIgnoringBatteryOptimizations(reactApplicationContext.packageName)
-  }
-}
-`,
-      "utf8",
     );
+    // HTTPS trust: the phone's roots plus the Let's Encrypt roots, which
+    // Android 7.0 (this app's minimum) does not ship. Debug builds also allow
+    // plain HTTP to a local development server.
+    const appSrc = path.join(config.modRequest.platformProjectRoot, "app", "src");
+    for (const [from, to] of [
+      [["res", "xml", "network_security_config.xml"], ["main", "res", "xml", "network_security_config.xml"]],
+      [["res", "raw", "isrg_root_x1.pem"], ["main", "res", "raw", "isrg_root_x1.pem"]],
+      [["res", "raw", "isrg_root_x2.pem"], ["main", "res", "raw", "isrg_root_x2.pem"]],
+      [["debug", "res", "xml", "network_security_config.xml"], ["debug", "res", "xml", "network_security_config.xml"]],
+    ]) {
+      const target = path.join(appSrc, ...to);
+      await fs.mkdir(path.dirname(target), { recursive: true });
+      await fs.copyFile(path.join(__dirname, "android", ...from), target);
+    }
     await fs.writeFile(
       path.join(sourceDir, "WorkSessionRecoveryReceiver.kt"),
       `package com.harrington.field

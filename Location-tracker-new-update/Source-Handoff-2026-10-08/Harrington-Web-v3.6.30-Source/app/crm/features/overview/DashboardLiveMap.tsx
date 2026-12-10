@@ -235,9 +235,10 @@ export function DashboardLiveMap({
     socket.on("attendance:update", () => {
       void load();
     });
-    return () => {
-      socket.disconnect();
-    };
+    // Safety net for a silently stalled socket or newly added employees: pull missed movements every 10 s.
+    let deltaBusy = false;
+    const deltaTimer = window.setInterval(() => { if (!deltaBusy && document.visibilityState === "visible") { deltaBusy = true; void recoverDelta().catch(() => undefined).finally(() => { deltaBusy = false; }); } }, 10_000);
+    return () => { window.clearInterval(deltaTimer); socket.disconnect(); };
   }, [api, enabled, load]);
 
   useEffect(() => {

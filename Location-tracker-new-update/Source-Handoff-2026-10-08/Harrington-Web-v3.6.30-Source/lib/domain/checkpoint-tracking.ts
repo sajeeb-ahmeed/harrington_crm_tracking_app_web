@@ -8,7 +8,7 @@ import {
   type LocationSource,
   type LocationVerification,
 } from "@/db/models";
-import { distanceMeters, normalizeGeo, type GeoInput } from "@/lib/geo";
+import { distanceMeters, GeoValidationError, normalizeGeo, type GeoInput } from "@/lib/geo";
 import { latestLocationForEmployee } from "@/lib/domain/location-store";
 import { DEFAULT_BUSINESS_TIME_ZONE, floorHourInZone, hourLabelInZone } from "@/lib/domain/business-time";
 import { assessLocationQuality } from "@/lib/domain/tracking-telemetry";
@@ -49,7 +49,7 @@ export function classifyCheckpoint(
 
 export function assertFreshCheckpoint(capturedAt: Date, now = Date.now()): void {
   if (Math.abs(capturedAt.getTime() - now) > 2 * 60_000) {
-    throw new Error("Location timestamp must be within two minutes of server time.");
+    throw new GeoValidationError("Location timestamp must be within two minutes of server time.");
   }
 }
 
