@@ -142,7 +142,7 @@ export async function GET(request: Request) {
     const url = new URL(request.url);
     const page = parsePositiveInt(url.searchParams.get("page"), 1, 100000);
     const limit = parsePositiveInt(url.searchParams.get("limit"), 20, 100);
-    const scopedIds = await scopedEmployeeIds(actor);
+    const scopedIds = await scopedEmployeeIds(actor, { includeInactive: true });
     const requestedUserId = url.searchParams.get("userId");
     if (requestedUserId && !scopedIds.includes(requestedUserId)) return Response.json({ error: "Employee is outside your authorized scope." }, { status: 403 });
     const filter: Record<string, unknown> = { employeeId: requestedUserId || { $in: scopedIds } };

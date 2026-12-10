@@ -14,9 +14,20 @@ function isDnsResolutionFailure(error: unknown) {
   return /unknownhost|unable to resolve host|no address associated with hostname/i.test(message);
 }
 
-function isTransientNetworkFailure(error: unknown) {
+// Every way a phone reports "the connection failed": React Native, the new
+// expo/fetch (OkHttp messages such as "fetch failed: java.io.IOException:
+// unexpected end of stream"), and Java socket errors seen when switching
+// between mobile data, Wi-Fi and hotspots. Missing patterns here meant the
+// request was not retried and the raw text was shown to the employee.
+export const NETWORK_FAILURE_PATTERN = /unknownhost|unable to resolve host|no address associated with hostname|connectexception|connection (?:refused|reset|timed out|closed|abort)|network request failed|failed to fetch|fetch failed|network ?error|java\.(?:io|net)|ioexception|socketexception|sockettimeout|sslexception|unexpected end of stream|end of stream|eof|broken pipe|socket(?: is)? closed|software caused connection abort|stream was reset|protocolexception|refused_stream|settings preface not received|socket|timeout|timed out|aborterror|aborted|request has been cancel[lr]?ed|econn|enetunreach|ehostunreach|etimedout/i;
+
+export function isNetworkFailure(error: unknown) {
   const message = error instanceof Error ? error.message : String(error ?? "");
-  return /unknownhost|unable to resolve host|no address associated with hostname|connectexception|connection (?:refused|reset|timed out)|network request failed|failed to fetch|socket|timeout|timed out|aborterror|aborted|request has been cancel[lr]?ed|refused_stream|settings preface not received/i.test(message);
+  return NETWORK_FAILURE_PATTERN.test(message);
+}
+
+function isTransientNetworkFailure(error: unknown) {
+  return isNetworkFailure(error);
 }
 
 type RecoveryOptions = {

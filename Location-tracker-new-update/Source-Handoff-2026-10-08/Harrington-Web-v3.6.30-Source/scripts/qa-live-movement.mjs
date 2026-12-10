@@ -41,6 +41,12 @@ for (let n = FIRST; n < FIRST + COUNT; n += 1) {
   if (ci.status !== 201) throw new Error(`check-in ${n}: ${ci.status} ${JSON.stringify(ci.json)}`);
   employees.push({ n, id: s.account.id, token: s.accessToken, deviceId, tracking: ci.json.tracking.id, session: ci.json.attendance.id, lat, lng, sent: [], queue: [] });
 }
+// A field employee's own socket must never receive other employees' movements.
+const observer = employees[0];
+const leaked = [];
+const observerSocket = io(BASE, { path: "/socket.io", transports: ["websocket"], auth: { token: observer.token } });
+await new Promise((resolve) => { observerSocket.on("connect", resolve); observerSocket.on("connect_error", resolve); });
+observerSocket.on("location:update", (u) => { if (u.employeeId !== observer.id) leaked.push(u.employeeId); });
 console.log(`${employees.length} employees checked in; admin socket connected; walking for ${SECONDS}s`);
 
 // Walk ~40 m every 5 s (well above the 25 m movement threshold); upload every 15 s.
@@ -51,6 +57,7 @@ while (Date.now() < end) {
     e.lat += 0.00036; // ~40 m north
     const p = { latitude: e.lat, longitude: e.lng, accuracy: 6, capturedAt: new Date().toISOString(), positionSource: "gps", foreground: false, speedMetersPerSecond: 8 };
     e.queue.push(p); e.sent.push(new Date(p.capturedAt).getTime());
+    (e.coords ||= new Set()).add(`${p.latitude.toFixed(6)},${p.longitude.toFixed(6)}`);
   }
   tick += 1;
   if (tick % 3 === 0) {
@@ -69,12 +76,15 @@ await Promise.all(employees.map(async (e) => {
 }));
 await new Promise((r) => setTimeout(r, 2_000));
 
-let totalSent = 0; let totalLive = 0; let totalStored = 0; const delays = [];
+let totalSent = 0; let totalLive = 0; let totalStored = 0; let mixups = 0; const delays = [];
 for (const e of employees) {
   const live = received.get(e.id) || [];
   const liveTimes = new Set(live.map((x) => x.capturedAt));
   const missedLive = e.sent.filter((t) => !liveTimes.has(t)).length;
   for (const x of live) delays.push(x.at - x.capturedAt);
+  const foreign = live.filter((x) => x.lat != null && !e.coords.has(`${Number(x.lat).toFixed(6)},${Number(x.lng).toFixed(6)}`) && Math.abs(x.lat - 23.75 - e.n * 0.002) > 0.0005).length;
+  if (foreign) console.log(`employee ${e.n}: ${foreign} live point(s) that belong to someone else`);
+  mixups += foreign;
   const route = await call(`/api/locations?mode=session-route&employeeId=${e.id}&attendanceSessionId=${e.session}`, { token: admin.accessToken });
   const stored = (route.json?.locations || []).filter((p) => p.source === "HEARTBEAT" || p.source === "MANUAL_PING");
   const storedTimes = new Set(stored.map((p) => new Date(p.capturedAt).getTime()));
@@ -87,5 +97,6 @@ delays.sort((a, b) => a - b);
 const pct = (q) => (delays.length ? Math.round(delays[Math.min(delays.length - 1, Math.floor(delays.length * q))] / 1000) : NaN);
 console.log(`\nmovements sent=${totalSent} admin-live=${totalLive} stored-route=${totalStored}`);
 console.log(`capture->admin delay: median ${pct(0.5)}s, p95 ${pct(0.95)}s, max ${pct(1)}s (includes the app's 15 s batching)`);
-socket.disconnect();
-process.exit(totalLive === totalSent && totalStored === totalSent ? 0 : 1);
+console.log(`per-employee accuracy: ${mixups} point(s) attributed to the wrong employee; field employee's own socket received ${leaked.length} event(s) about other employees`);
+socket.disconnect(); observerSocket.disconnect();
+process.exit(totalLive === totalSent && totalStored === totalSent && !mixups && !leaked.length ? 0 : 1);

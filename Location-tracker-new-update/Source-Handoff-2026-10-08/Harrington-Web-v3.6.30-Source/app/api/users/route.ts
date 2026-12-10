@@ -1,5 +1,5 @@
 import { withTransaction } from "@/db/mysql";
-import { ActivityLog, Client, Credential, Department, PermissionDefinition, RefreshToken, RoleDefinition, User, Visit } from "@/db/models";
+import { ActivityLog, AttendanceSession, Client, Credential, Department, PermissionDefinition, RefreshToken, RoleDefinition, TrackingSession, User, Visit } from "@/db/models";
 import { getActor, hasPermission, requirePermission } from "@/lib/auth";
 import { PERMISSIONS, normalizeRole, scopedEmployeeIds } from "@/lib/permissions";
 import { requiredText } from "@/lib/api";
@@ -253,6 +253,29 @@ export async function PATCH(request: Request) {
       if (typeof update.email === "string") await Credential.updateOne({ userId: id }, { $set: { email: update.email } }, { session });
       if (invalidatedAt) {
         await RefreshToken.updateMany({ userId: id, revokedAt: null }, { $set: { revokedAt: invalidatedAt } }, { session });
+      }
+      // A deactivated employee can no longer check out; close their open work
+      // session now so reports do not show them working until day end.
+      if (update.status === "INACTIVE") {
+        const closedAt = new Date();
+        const open = await AttendanceSession.findOne({ employeeId: id, status: "OPEN" }).session(session).lean();
+        if (open) {
+          await AttendanceSession.updateOne(
+            { id: open.id, status: "OPEN" },
+            { $set: {
+              status: "CLOSED",
+              closureType: "AUTO_CLOSED",
+              checkOutTime: closedAt,
+              checkOutLocation: null,
+              workingDurationMinutes: Math.max(0, Math.round((closedAt.getTime() - new Date(open.checkInTime).getTime()) / 60_000)),
+              notes: [open.notes, "Closed automatically because the account was deactivated."].filter(Boolean).join("\n"),
+            } },
+            { session },
+          );
+          if (open.trackingSessionId) {
+            await TrackingSession.updateOne({ id: open.trackingSessionId, status: "ACTIVE" }, { $set: { status: "STOPPED", stoppedAt: closedAt } }, { session });
+          }
+        }
       }
       await ActivityLog.create([{ id: crypto.randomUUID(), actorUserId: actor.id, action: "USER_UPDATED", entityType: "USER", entityId: id, detail: `Updated ${target.name}: ${Object.keys(update).join(", ")}.` }], { session });
     });

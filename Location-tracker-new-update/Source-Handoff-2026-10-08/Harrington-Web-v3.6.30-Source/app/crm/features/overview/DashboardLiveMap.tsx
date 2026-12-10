@@ -235,8 +235,7 @@ export function DashboardLiveMap({
     socket.on("attendance:update", () => {
       void load();
     });
-    // Safety net for a silently stalled socket or newly added employees: pull missed movements every 10 s.
-    let deltaBusy = false;
+    let deltaBusy = false; // Safety net for a stalled socket or new employees: pull missed movements every 10 s.
     const deltaTimer = window.setInterval(() => { if (!deltaBusy && document.visibilityState === "visible") { deltaBusy = true; void recoverDelta().catch(() => undefined).finally(() => { deltaBusy = false; }); } }, 10_000);
     return () => { window.clearInterval(deltaTimer); socket.disconnect(); };
   }, [api, enabled, load]);

@@ -65,6 +65,13 @@ function pool(): Pool {
       dateStrings: false,
       decimalNumbers: true,
     });
+    // Never let a request wait MySQL's default 50 s for a row lock. Fail fast
+    // (10 s) so withTransaction retries, and the phone's own retry still has
+    // time left within its 20 s request timeout.
+    const core = (globalSql.__harringtonSqlPool as unknown as { pool?: { on: (event: string, listener: (connection: { query: (sql: string) => unknown }) => void) => void } }).pool;
+    core?.on("connection", (connection) => {
+      connection.query("SET SESSION innodb_lock_wait_timeout = 10");
+    });
   }
   return globalSql.__harringtonSqlPool;
 }

@@ -14,9 +14,15 @@ export function bearerToken(request: Request): string | null {
 export function jsonError(error: unknown, fallback = "The request could not be completed."): Response {
   const value = error as { status?: number; message?: string; code?: number | string; errno?: number };
   const duplicate = value.code === 11000 || value.code === 1062 || value.code === "ER_DUP_ENTRY" || value.errno === 1062;
-  const status = typeof value.status === "number" ? value.status : duplicate ? 409 : 500;
+  // Lock wait timeout / deadlock that survived the transaction retries: the
+  // server is momentarily busy. 503 tells the app to retry (same idempotency
+  // key), instead of a generic failure.
+  const busy = value.errno === 1205 || value.errno === 1213;
+  const status = typeof value.status === "number" ? value.status : duplicate ? 409 : busy ? 503 : 500;
   const message = duplicate
     ? "A record with the same unique identity already exists."
+    : busy
+      ? "The server is busy. Please try again in a moment."
     : status >= 500 && process.env.NODE_ENV === "production"
       ? fallback
       : value.message || fallback;

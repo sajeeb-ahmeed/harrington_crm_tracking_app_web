@@ -362,14 +362,17 @@ export async function resolveDataScope(input: { role: string; roleKey?: string |
     ?? "SELF";
 }
 
-export async function scopedEmployeeIds(actor: { id: string; role: string; roleKey?: string }): Promise<string[]> {
+// includeInactive: attendance history and reports must still show employees
+// who were deactivated (e.g. left the company); live views do not need them.
+export async function scopedEmployeeIds(actor: { id: string; role: string; roleKey?: string }, options: { includeInactive?: boolean } = {}): Promise<string[]> {
   const scope = await resolveDataScope(actor);
+  const statusFilter = options.includeInactive ? {} : { status: { $ne: "INACTIVE" } };
   if (scope === "ORGANIZATION") {
-    return User.find({ status: { $ne: "INACTIVE" } }).distinct("id");
+    return User.find(statusFilter).distinct("id");
   }
   if (scope === "TEAM") {
     const teamIds = await User.find({
-      status: { $ne: "INACTIVE" },
+      ...statusFilter,
       $or: [{ managerUserId: actor.id }, { id: actor.id }],
     }).distinct("id");
     return [...new Set([actor.id, ...teamIds])];

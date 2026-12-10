@@ -443,6 +443,22 @@ export function HomeScreen() {
               </View>
             </View>
 
+            {/* The attendance button sits above every notice so a banner that
+                appears or disappears can never move it under the finger. */}
+            <Pressable
+              accessibilityRole="button"
+              disabled={actionBusy}
+              onPress={() => void attendanceAction()}
+              style={({ pressed }) => [styles.attendanceButton, pressed && styles.attendanceButtonPressed, actionBusy && styles.attendanceButtonDisabled]}
+            >
+              <View style={styles.attendanceIcon}>
+                {actionBusy
+                  ? <ActivityIndicator color="#073025" size="small" />
+                  : <Feather color="#073025" name={checkedIn ? "log-out" : state.attendanceRecoveryRequired ? "refresh-cw" : "log-in"} size={23} />}
+              </View>
+              <Text style={styles.attendanceText}>{checkedIn ? "Check out" : state.attendanceRecoveryRequired ? "Check in here" : "Check in"}</Text>
+            </Pressable>
+
             {displayTrackingError ? (
               <View style={requiresAccessReview ? styles.noticeError : styles.noticeOffline}>
                 <View style={styles.noticeIcon}>
@@ -465,19 +481,6 @@ export function HomeScreen() {
               </Pressable>
             ) : null}
 
-            <Pressable
-              accessibilityRole="button"
-              disabled={actionBusy}
-              onPress={() => void attendanceAction()}
-              style={({ pressed }) => [styles.attendanceButton, pressed && styles.attendanceButtonPressed, actionBusy && styles.attendanceButtonDisabled]}
-            >
-              <View style={styles.attendanceIcon}>
-                {actionBusy
-                  ? <ActivityIndicator color="#073025" size="small" />
-                  : <Feather color="#073025" name={checkedIn ? "log-out" : state.attendanceRecoveryRequired ? "refresh-cw" : "log-in"} size={23} />}
-              </View>
-              <Text style={styles.attendanceText}>{checkedIn ? "Check out" : state.attendanceRecoveryRequired ? "Check in here" : "Check in"}</Text>
-            </Pressable>
 
             <Pressable
               accessibilityHint="Opens today's field visit sessions"

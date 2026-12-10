@@ -41,7 +41,7 @@ export async function GET(request: Request) {
     const dates = enumerateAttendanceDates(from, to, includeFriday);
     if (!dates.length) throw new AccessError("The selected range does not contain a reviewed working day.", 400);
 
-    const scopedIds = await scopedEmployeeIds(actor);
+    const scopedIds = await scopedEmployeeIds(actor, { includeInactive: true });
     const rangeStart = businessBoundary(from, false, timeZone);
     const rangeEnd = businessBoundary(to, true, timeZone);
     const [users, sessions, incidents] = await Promise.all([

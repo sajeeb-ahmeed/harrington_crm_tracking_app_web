@@ -1,7 +1,7 @@
 import { Session } from "../auth/session";
 import { ENV } from "../config/env";
 import { refresh } from "./auth";
-import { fetchWithDnsRecovery } from "./network";
+import { fetchWithDnsRecovery, isNetworkFailure } from "./network";
 import { observeServerDate } from "./clock";
 import { recordPerformance } from "../telemetry/performance";
 
@@ -28,7 +28,7 @@ export function userFacingError(error: unknown, fallback: string, context?: "sig
   if (/sslhandshake|trust anchor|certificate/i.test(message)) {
     return "Harrington could not connect securely. Check your connection and try again.";
   }
-  if (/unsupported formdatapart|network request failed|failed to fetch|connectexception|connection refused|connection reset|timed out|timeout|unknownhost|unable to resolve host|request has been cancel[lr]?ed|refused_stream|settings preface not received/i.test(message)) {
+  if (/unsupported formdatapart/i.test(message) || isNetworkFailure(error)) {
     if (context === "sign-in") return "Unable to reach Harrington to sign in. Check mobile data or Wi-Fi, then try again. Your account has not been signed in.";
     if (context === "check-in") return "Check-in needs an internet connection. Turn on mobile data or Wi-Fi, then tap Check in again.";
     return "No internet connection right now. Your work is saved on this phone and will sync automatically when the connection returns.";

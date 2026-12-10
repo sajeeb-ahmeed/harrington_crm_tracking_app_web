@@ -77,13 +77,39 @@ test('token rotation preserves calling socket subscribers', () => {
 });
 
 test('sign-in network notice does not falsely refer to attendance or offline saves', () => {
+  const network = load('src/api/network.ts', {}, { Error });
   const { userFacingError } = load('src/api/client.ts', {
-    '../auth/session': {}, '../config/env': {}, './auth': {}, './network': {}, './clock': { observeServerDate() {} },
+    '../auth/session': {}, '../config/env': {}, './auth': {}, './network': network, './clock': { observeServerDate() {} },
     '../telemetry/performance': {},
   }, { Error });
   const message = userFacingError(new Error('Network request failed'), 'Sign-in failed', 'sign-in');
   assert.match(message, /sign in/i);
   assert.doesNotMatch(message, /check in|saved offline/i);
+});
+
+test('Android connection drops are friendly messages and retried, never raw Java errors', async () => {
+  const network = load('src/api/network.ts', {}, { Error });
+  const { userFacingError } = load('src/api/client.ts', {
+    '../auth/session': {}, '../config/env': {}, './auth': {}, './network': network, './clock': { observeServerDate() {} },
+    '../telemetry/performance': {},
+  }, { Error });
+  for (const raw of [
+    'fetch failed: java.io.IOException: unexpected end of stream on http://example/...',
+    'java.net.SocketTimeoutException: timeout',
+    'Software caused connection abort',
+    'java.net.SocketException: Broken pipe',
+  ]) {
+    const message = userFacingError(new Error(raw), 'Check-in failed', 'check-in');
+    assert.doesNotMatch(message, /java|exception|stream/i, raw);
+    assert.match(message, /internet connection/i, raw);
+  }
+  let calls = 0;
+  const retrying = load('src/api/network.ts', {}, {
+    fetch: async () => { calls += 1; if (calls < 3) throw new Error('fetch failed: java.io.IOException: unexpected end of stream'); return new Response('{}'); },
+  });
+  const result = await retrying.fetchWithDnsRecovery('https://example.test', { method: 'POST', body: '{}' }, { retryTransient: true, retryDelaysMs: [0, 0, 0] });
+  assert.equal(result.status, 200);
+  assert.equal(calls, 3);
 });
 
 test('gateway failures retry even when delay values repeat', async () => {

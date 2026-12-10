@@ -15,7 +15,7 @@ export async function GET(request: Request) {
   try {
     const actor = await getActor(request);
     requirePermission(actor, PERMISSIONS.REPORTS_VIEW);
-    const scopedIds = await scopedEmployeeIds(actor);
+    const scopedIds = await scopedEmployeeIds(actor, { includeInactive: true });
     const url = new URL(request.url);
     const timeZone = await configuredBusinessTimeZone();
     const currentYear = Number(businessDateInZone(new Date(), timeZone).slice(0, 4));
