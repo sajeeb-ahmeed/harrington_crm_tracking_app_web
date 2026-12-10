@@ -10,14 +10,30 @@ export type MobileReleasePolicy = {
   enforcement: "WARN" | "REQUIRE_UPDATE";
 };
 
+// Fresh start with Harrington Field 1.5.0 (build 24): older builds are
+// refused (see server.ts). Environment values win over saved settings so the
+// VPS .env is the single place to change them.
+const envText = (name: string) => process.env[name]?.trim() || null;
 const defaults: MobileReleasePolicy = {
   minimumBuild: config.minimumFieldAppBuild,
-  currentAppVersion: "1.4.0",
-  currentRuntimeVersion: "1.4.0",
-  latestUpdateId: "01a0ec73-a4db-7edc-856e-77e0e2e5d2c2",
-  androidApkUrl: "https://expo.dev/artifacts/eas/H8FYBPqOm4FDe-EYIq9H9RN2gom7xUyrQLP1WJS5o10.apk",
-  enforcement: "WARN",
+  currentAppVersion: envText("MOBILE_CURRENT_APP_VERSION") || "1.5.0",
+  currentRuntimeVersion: envText("MOBILE_CURRENT_RUNTIME_VERSION") || "1.5.0",
+  latestUpdateId: null,
+  androidApkUrl: envText("MOBILE_ANDROID_APK_URL"),
+  enforcement: envText("MOBILE_UPDATE_ENFORCEMENT")?.toUpperCase() === "WARN" ? "WARN" : "REQUIRE_UPDATE",
 };
+
+/** Compares dotted versions ("1.10.0" > "1.9.2"). */
+export function compareVersions(left: string, right: string): number {
+  const a = left.split(".").map((part) => Number.parseInt(part, 10) || 0);
+  const b = right.split(".").map((part) => Number.parseInt(part, 10) || 0);
+  for (let index = 0; index < Math.max(a.length, b.length); index += 1) {
+    const difference = (a[index] ?? 0) - (b[index] ?? 0);
+    if (difference) return difference > 0 ? 1 : -1;
+  }
+  return 0;
+}
+const newerVersion = (left: string, right: string) => (compareVersions(left, right) >= 0 ? left : right);
 
 export async function getMobileReleasePolicy(): Promise<MobileReleasePolicy> {
   const rows = await SystemSetting.find({ key: { $in: [
@@ -35,13 +51,17 @@ export async function getMobileReleasePolicy(): Promise<MobileReleasePolicy> {
     const value = String(values.get(key) ?? fallback ?? "").trim();
     return value || null;
   };
+  const savedMinimum = Number.isInteger(minimum) && minimum > 0 ? minimum : defaults.minimumBuild;
+  const savedEnforcement: MobileReleasePolicy["enforcement"] = enforcement === "WARN" ? "WARN" : "REQUIRE_UPDATE";
   return {
-    minimumBuild: Number.isInteger(minimum) && minimum > 0 ? minimum : defaults.minimumBuild,
-    currentAppVersion: nullable("mobile.current_app_version", defaults.currentAppVersion) ?? defaults.currentAppVersion,
-    currentRuntimeVersion: nullable("mobile.current_runtime_version", defaults.currentRuntimeVersion) ?? defaults.currentRuntimeVersion,
+    // A stale saved setting can never lower the floor set in the environment.
+    minimumBuild: Math.max(savedMinimum, defaults.minimumBuild),
+    // A stale saved "1.4.0" must never tell a 1.5.0 app it is outdated.
+    currentAppVersion: newerVersion(nullable("mobile.current_app_version", defaults.currentAppVersion) ?? defaults.currentAppVersion, defaults.currentAppVersion),
+    currentRuntimeVersion: newerVersion(nullable("mobile.current_runtime_version", defaults.currentRuntimeVersion) ?? defaults.currentRuntimeVersion, defaults.currentRuntimeVersion),
     latestUpdateId: nullable("mobile.latest_update_id", defaults.latestUpdateId),
-    androidApkUrl: nullable("mobile.latest_android_apk_url", defaults.androidApkUrl),
-    enforcement: enforcement === "REQUIRE_UPDATE" ? "REQUIRE_UPDATE" : "WARN",
+    androidApkUrl: defaults.androidApkUrl || nullable("mobile.latest_android_apk_url", null),
+    enforcement: envText("MOBILE_UPDATE_ENFORCEMENT") ? defaults.enforcement : savedEnforcement,
   };
 }
 
@@ -53,7 +73,8 @@ export function assessMobileRelease(input: {
   const buildKnown = Number.isInteger(input.buildNumber);
   const buildTooOld = buildKnown && Number(input.buildNumber) < policy.minimumBuild;
   const runtimeKnown = Boolean(input.runtimeVersion?.trim());
-  const runtimeMismatch = runtimeKnown && input.runtimeVersion !== policy.currentRuntimeVersion;
+  // Only an OLDER runtime needs a new APK; a newer app is never told to downgrade.
+  const runtimeMismatch = runtimeKnown && compareVersions(String(input.runtimeVersion), policy.currentRuntimeVersion) < 0;
   const nativeUpdateRequired = buildTooOld || runtimeMismatch;
   const otaCurrent = Boolean(policy.latestUpdateId && input.updateId === policy.latestUpdateId);
   const otaPending = !nativeUpdateRequired && Boolean(policy.latestUpdateId) && !otaCurrent;

@@ -3,14 +3,14 @@ const baseConfig = {
   name: "Harrington Field",
   slug: "harrington-field",
   owner: "mohamedsajib",
-  version: "1.4.0",
+  version: "1.5.0",
   orientation: "portrait",
   scheme: "harrington-field",
   userInterfaceStyle: "light",
   icon: "./assets/icon.png",
   ios: {
     bundleIdentifier: "com.harrington.field",
-    buildNumber: "23",
+    buildNumber: "24",
     supportsTablet: true,
     infoPlist: {
       NSLocationWhenInUseUsageDescription:
@@ -24,7 +24,7 @@ const baseConfig = {
   },
   android: {
     package: "com.harrington.field",
-    versionCode: 23,
+    versionCode: 24,
     allowBackup: false,
     adaptiveIcon: {
       foregroundImage: "./assets/adaptive-icon.png",

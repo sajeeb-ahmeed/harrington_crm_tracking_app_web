@@ -1,11 +1,12 @@
-import Constants from "expo-constants";
+import * as Application from "expo-application";
 
 export const ENV = {
-  APP_VERSION: "1.4.0",
-  // Read the installed binary identity, not the OTA bundle's build-time value.
-  // This keeps build 18 and build 19 reporting their real APK version while
-  // both remain compatible with the shared runtime 1.4.0 update channel.
-  BUILD_NUMBER: Constants.androidManifest?.versionCode ?? 23,
+  APP_VERSION: "1.5.0",
+  // The build actually installed on the phone (Android versionCode). The old
+  // Constants.androidManifest field no longer exists in this Expo SDK, so every
+  // install reported the fallback and old and new APKs looked identical to the
+  // server. The fallback only applies where the native value is unavailable.
+  BUILD_NUMBER: Number.parseInt(Application.nativeBuildVersion ?? "", 10) || 24,
   BASE_URL:
     process.env.EXPO_PUBLIC_BASE_URL?.replace(/\/$/, "") ??
     "",

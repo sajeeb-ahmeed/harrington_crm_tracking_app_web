@@ -25,8 +25,8 @@ async function call(path, { token, body, method = body ? "POST" : "GET", headers
     headers: {
       "Content-Type": "application/json",
       "X-Client-Platform": "native",
-      "X-Harrington-App-Version": "1.4.0",
-      "X-Harrington-Build-Number": "23",
+      "X-Harrington-App-Version": "1.5.0",
+      "X-Harrington-Build-Number": "24",
       ...(token ? { Authorization: `Bearer ${token}` } : {}),
       ...headers,
     },
@@ -61,7 +61,7 @@ async function login(n) {
 }
 
 async function registerDevice(token, deviceId, { foreground = true, background = false, services = true } = {}) {
-  const base = { deviceId, platform: "android", appVersion: "1.4.0", buildNumber: 23, policyVersion: 2 };
+  const base = { deviceId, platform: "android", appVersion: "1.5.0", buildNumber: 24, policyVersion: 2 };
   const consent = await call("/api/tracking/consent", { token, body: { action: "CONSENT", ...base, foregroundPermission: false, backgroundPermission: false, locationServicesEnabled: false } });
   const perm = await call("/api/tracking/consent", { token, body: { action: "PERMISSION_STATUS", ...base, foregroundPermission: foreground, backgroundPermission: background, locationServicesEnabled: services } });
   return { consent: consent.status, perm: perm.status };

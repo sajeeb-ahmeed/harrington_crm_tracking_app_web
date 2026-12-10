@@ -47,7 +47,7 @@ test("stationary points become a derived stay without changing raw evidence", ()
 test("device reliability center scores healthy recovery update and OEM guidance", () => {
   const now = new Date("2026-08-31T10:00:00.000Z");
   const healthy = assessDeviceReliability({ checkedIn: true, now, device: {
-    buildNumber: 18,
+    buildNumber: 24,
     manufacturer: "Samsung",
     foregroundPermission: true,
     backgroundPermission: true,
@@ -63,7 +63,7 @@ test("device reliability center scores healthy recovery update and OEM guidance"
   assert.equal(healthy.status, "HEALTHY");
   assert.equal(healthy.score, 100);
   const attention = assessDeviceReliability({ checkedIn: true, now, device: {
-    buildNumber: 17,
+    buildNumber: 23,
     manufacturer: "Samsung",
     foregroundPermission: true,
     backgroundPermission: true,

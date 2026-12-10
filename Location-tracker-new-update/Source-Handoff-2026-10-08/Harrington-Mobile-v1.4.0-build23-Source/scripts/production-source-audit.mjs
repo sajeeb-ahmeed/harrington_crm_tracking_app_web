@@ -208,15 +208,15 @@ await check("mobile-data and Wi-Fi transitions retry attendance safely", async (
 });
 
 
-await check("v1.4.0 identifies itself consistently and sends release metadata", async () => {
+await check("v1.5.0 identifies itself consistently and sends release metadata", async () => {
   const [env, config, client, auth, consent] = await Promise.all([
     read("src/config/env.ts"), read("app.config.js"), read("src/api/client.ts"), read("src/api/auth.ts"), read("src/screens/ConsentScreen.tsx"),
   ]);
-  assert.match(env, /APP_VERSION:\s*"1\.4\.0"/);
-  assert.match(env, /BUILD_NUMBER:\s*Constants\.androidManifest\?\.versionCode\s*\?\?\s*23/);
-  assert.match(config, /version:\s*"1\.4\.0"/);
-  assert.match(config, /versionCode:\s*23/);
-  assert.match(config, /buildNumber:\s*"23"/);
+  assert.match(env, /APP_VERSION:\s*"1\.5\.0"/);
+  assert.match(env, /BUILD_NUMBER:\s*Number\.parseInt\(Application\.nativeBuildVersion \?\? "", 10\) \|\| 24/);
+  assert.match(config, /version:\s*"1\.5\.0"/);
+  assert.match(config, /versionCode:\s*24/);
+  assert.match(config, /buildNumber:\s*"24"/);
   assert.match(client, /X-Harrington-App-Version/);
   assert.match(client, /X-Harrington-Build-Number/);
   assert.match(auth, /X-Harrington-App-Version/);
@@ -417,12 +417,12 @@ await check("native build numbers are deterministic and match the API release me
   ]);
   assert.match(eas, /"appVersionSource": "local"/);
   assert.doesNotMatch(eas, /"autoIncrement": true/);
-  assert.match(env, /BUILD_NUMBER:\s*Constants\.androidManifest\?\.versionCode\s*\?\?\s*23/);
-  assert.match(config, /versionCode:\s*23/);
-  assert.match(config, /buildNumber:\s*"23"/);
+  assert.match(env, /BUILD_NUMBER:\s*Number\.parseInt\(Application\.nativeBuildVersion \?\? "", 10\) \|\| 24/);
+  assert.match(config, /versionCode:\s*24/);
+  assert.match(config, /buildNumber:\s*"24"/);
   assert.match(config, /bundleIdentifier:\s*"com\.harrington\.field"/);
-  assert.match(androidGradle, /versionCode 23/);
-  assert.match(androidGradle, /versionName "1\.4\.0"/);
+  assert.match(androidGradle, /versionCode 24/);
+  assert.match(androidGradle, /versionName "1\.5\.0"/);
 });
 
 await check("Expo SDK 57 dependencies use the tested compatibility matrix", async () => {

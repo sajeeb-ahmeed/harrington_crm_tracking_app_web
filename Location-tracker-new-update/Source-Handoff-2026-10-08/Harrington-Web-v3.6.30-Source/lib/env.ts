@@ -65,7 +65,7 @@ export const config = {
   trackingWatchdogIntervalSeconds: integer("TRACKING_WATCHDOG_INTERVAL_SECONDS", 15, 10, 300),
   trackingWatchdogStaleSeconds: integer("TRACKING_WATCHDOG_STALE_SECONDS", 120, 30, 3600),
   trackingIncidentEscalationSeconds: integer("TRACKING_INCIDENT_ESCALATION_SECONDS", 600, 60, 86400),
-  minimumFieldAppBuild: integer("MINIMUM_FIELD_APP_BUILD", 18, 1, 100000),
+  minimumFieldAppBuild: integer("MINIMUM_FIELD_APP_BUILD", 24, 1, 100000),
   enterpriseDemoSeed: process.env.ENTERPRISE_DEMO_SEED === "true",
 };
 

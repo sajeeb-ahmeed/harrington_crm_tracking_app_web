@@ -39,8 +39,8 @@ async function call(path, { token, body, raw, method, headers = {} } = {}) {
       headers: {
         "Content-Type": "application/json",
         "X-Client-Platform": "native",
-        "X-Harrington-App-Version": "1.4.0",
-        "X-Harrington-Build-Number": "23",
+        "X-Harrington-App-Version": "1.5.0",
+        "X-Harrington-Build-Number": "24",
         ...(token ? { Authorization: `Bearer ${token}` } : {}),
         ...headers,
       },
@@ -73,7 +73,7 @@ async function login(n) {
 
 async function newDevice(user) {
   const deviceId = randomUUID();
-  const base = { deviceId, platform: "android", appVersion: "1.4.0", buildNumber: 23, policyVersion: 2 };
+  const base = { deviceId, platform: "android", appVersion: "1.5.0", buildNumber: 24, policyVersion: 2 };
   await call("/api/tracking/consent", { token: user.token, body: { action: "CONSENT", ...base, foregroundPermission: false, backgroundPermission: false, locationServicesEnabled: false } });
   await call("/api/tracking/consent", { token: user.token, body: { action: "PERMISSION_STATUS", ...base, foregroundPermission: true, backgroundPermission: rand() > 0.5, locationServicesEnabled: true } });
   user.devices.push(deviceId);
@@ -84,7 +84,7 @@ async function newDevice(user) {
 async function checkIn(user, deviceId, { key = randomUUID(), location = point() } = {}) {
   let r = await call("/api/attendance", { token: user.token, body: { action: "CHECK_IN", deviceId, idempotencyKey: key, location } });
   if (r.status === 412) {
-    const base = { deviceId, platform: "android", appVersion: "1.4.0", buildNumber: 23, policyVersion: 2 };
+    const base = { deviceId, platform: "android", appVersion: "1.5.0", buildNumber: 24, policyVersion: 2 };
     await call("/api/tracking/consent", { token: user.token, body: { action: "CONSENT", ...base, foregroundPermission: true, backgroundPermission: false, locationServicesEnabled: true } });
     r = await call("/api/attendance", { token: user.token, body: { action: "CHECK_IN", deviceId, idempotencyKey: key, location } });
   }

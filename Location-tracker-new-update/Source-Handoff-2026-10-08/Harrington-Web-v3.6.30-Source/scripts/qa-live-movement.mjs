@@ -11,7 +11,7 @@ const BASE = process.argv[2] || "http://localhost:3000";
 const FIRST = Number(process.argv[3] || 52);
 const COUNT = Number(process.argv[4] || 10);
 const SECONDS = Number(process.argv[5] || 120);
-const H = { "Content-Type": "application/json", "X-Client-Platform": "native", "X-Harrington-App-Version": "1.4.0", "X-Harrington-Build-Number": "23" };
+const H = { "Content-Type": "application/json", "X-Client-Platform": "native", "X-Harrington-App-Version": "1.5.0", "X-Harrington-Build-Number": "24" };
 const call = async (path, { token, body } = {}) => {
   const r = await fetch(`${BASE}${path}`, { method: body ? "POST" : "GET", headers: { ...H, ...(token ? { Authorization: `Bearer ${token}` } : {}) }, body: body ? JSON.stringify(body) : undefined });
   return { status: r.status, json: await r.json().catch(() => null) };
@@ -32,7 +32,7 @@ const employees = [];
 for (let n = FIRST; n < FIRST + COUNT; n += 1) {
   const s = await login(`qa.field.${String(n).padStart(2, "0")}@harrington.local`, process.env.QA_FIELD_PASSWORD);
   const deviceId = randomUUID();
-  const base = { deviceId, platform: "android", appVersion: "1.4.0", buildNumber: 23, policyVersion: 2, foregroundPermission: true, backgroundPermission: false, locationServicesEnabled: true };
+  const base = { deviceId, platform: "android", appVersion: "1.5.0", buildNumber: 24, policyVersion: 2, foregroundPermission: true, backgroundPermission: false, locationServicesEnabled: true };
   await call("/api/tracking/consent", { token: s.accessToken, body: { action: "CONSENT", ...base } });
   const st = await call("/api/attendance?limit=1", { token: s.accessToken });
   if (st.json?.today?.checkedIn) await call("/api/attendance", { token: s.accessToken, body: { action: "CHECK_OUT", deviceId, idempotencyKey: randomUUID() } });

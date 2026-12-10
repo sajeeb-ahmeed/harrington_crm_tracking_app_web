@@ -10,7 +10,7 @@ const COUNT = Number(process.argv[3] || 20);
 const RUN = Date.now().toString(36).slice(-5).toUpperCase();
 const results = [];
 const check = (name, ok, detail = "") => { results.push({ name, ok, detail }); if (!ok) console.log(`FAIL ${name} ${String(detail).slice(0, 220)}`); };
-const H = { "Content-Type": "application/json", "X-Client-Platform": "native", "X-Harrington-App-Version": "1.4.0", "X-Harrington-Build-Number": "23" };
+const H = { "Content-Type": "application/json", "X-Client-Platform": "native", "X-Harrington-App-Version": "1.5.0", "X-Harrington-Build-Number": "24" };
 async function call(path, { token, body, method, headers = {}, form } = {}) {
   const r = await fetch(`${BASE}${path}`, { method: method || (body || form ? "POST" : "GET"), headers: form ? { ...headers, ...(token ? { Authorization: `Bearer ${token}` } : {}) } : { ...H, ...headers, ...(token ? { Authorization: `Bearer ${token}` } : {}) }, body: form || (body ? JSON.stringify(body) : undefined) });
   return { status: r.status, json: await r.json().catch(() => null) };
@@ -20,7 +20,7 @@ const point = () => ({ latitude: 23.78 + Math.random() * 0.05, longitude: 90.40 
 
 async function checkInFlow(token, label) {
   const deviceId = randomUUID();
-  const base = { deviceId, platform: "android", appVersion: "1.4.0", buildNumber: 23, policyVersion: 2 };
+  const base = { deviceId, platform: "android", appVersion: "1.5.0", buildNumber: 24, policyVersion: 2 };
   const consent = await call("/api/tracking/consent", { token, body: { action: "CONSENT", ...base, foregroundPermission: false, backgroundPermission: false, locationServicesEnabled: false } });
   check(`${label}: consent recorded`, consent.status === 200 || consent.status === 201, `${consent.status} ${JSON.stringify(consent.json)}`);
   const ci = await call("/api/attendance", { token, body: { action: "CHECK_IN", deviceId, idempotencyKey: randomUUID(), location: point() } });

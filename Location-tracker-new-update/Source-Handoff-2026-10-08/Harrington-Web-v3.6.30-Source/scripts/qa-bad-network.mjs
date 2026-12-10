@@ -11,7 +11,7 @@ const DIRECT = process.argv[3] || "http://localhost:3000";
 const FIRST = Number(process.argv[4] || 2);
 const COUNT = Number(process.argv[5] || 30);
 const CYCLES = Number(process.argv[6] || 3);
-const H = { "Content-Type": "application/json", "X-Client-Platform": "native", "X-Harrington-App-Version": "1.4.0", "X-Harrington-Build-Number": "23" };
+const H = { "Content-Type": "application/json", "X-Client-Platform": "native", "X-Harrington-App-Version": "1.5.0", "X-Harrington-Build-Number": "24" };
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const stats = { attempts: 0, networkErrors: 0, timeouts: 0, recoveredByStateCheck: 0 };
 const failures = [];
@@ -52,7 +52,7 @@ async function employee(n) {
   if (!session) { failures.push(`${email}: could not sign in after 6 taps`); return; }
   const token = session.accessToken;
   const deviceId = randomUUID();
-  const base = { deviceId, platform: "android", appVersion: "1.4.0", buildNumber: 23, policyVersion: 2 };
+  const base = { deviceId, platform: "android", appVersion: "1.5.0", buildNumber: 24, policyVersion: 2 };
   await withRetry("/api/tracking/consent", { token, body: { action: "CONSENT", ...base, foregroundPermission: true, backgroundPermission: false, locationServicesEnabled: true } });
   const pre = await once(DIRECT, "/api/attendance?limit=1", { token });
   if (pre.json?.today?.checkedIn) await once(DIRECT, "/api/attendance", { token, body: { action: "CHECK_OUT", deviceId, idempotencyKey: randomUUID() } });

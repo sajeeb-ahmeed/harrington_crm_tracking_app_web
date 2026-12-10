@@ -6,7 +6,7 @@ import { io } from "socket.io-client";
 
 const BASE = process.argv[2] || "http://localhost:3000";
 const RUN = Date.now().toString(36).slice(-5);
-const H = { "Content-Type": "application/json", "X-Client-Platform": "native", "X-Harrington-App-Version": "1.4.0", "X-Harrington-Build-Number": "23" };
+const H = { "Content-Type": "application/json", "X-Client-Platform": "native", "X-Harrington-App-Version": "1.5.0", "X-Harrington-Build-Number": "24" };
 const call = async (path, { token, body, method } = {}) => {
   const r = await fetch(`${BASE}${path}`, { method: method || (body ? "POST" : "GET"), headers: { ...H, ...(token ? { Authorization: `Bearer ${token}` } : {}) }, body: body ? JSON.stringify(body) : undefined });
   return { status: r.status, json: await r.json().catch(() => null) };
@@ -37,7 +37,7 @@ const sessions = {};
 for (const person of [...team, outsider]) {
   const s = await login(person.email, password);
   const deviceId = randomUUID();
-  await call("/api/tracking/consent", { token: s.accessToken, body: { action: "CONSENT", deviceId, platform: "android", appVersion: "1.4.0", buildNumber: 23, policyVersion: 2, foregroundPermission: true, backgroundPermission: false, locationServicesEnabled: true } });
+  await call("/api/tracking/consent", { token: s.accessToken, body: { action: "CONSENT", deviceId, platform: "android", appVersion: "1.5.0", buildNumber: 24, policyVersion: 2, foregroundPermission: true, backgroundPermission: false, locationServicesEnabled: true } });
   const ci = await call("/api/attendance", { token: s.accessToken, body: { action: "CHECK_IN", deviceId, idempotencyKey: randomUUID(), location: { latitude: 23.8, longitude: 90.41, accuracy: 9, capturedAt: new Date().toISOString() } } });
   await call("/api/locations/batch", { token: s.accessToken, body: { trackingSessionId: ci.json.tracking.id, deviceId, points: [{ clientPointId: randomUUID(), location: { latitude: 23.801, longitude: 90.411, accuracy: 9, capturedAt: new Date().toISOString() } }] } });
   sessions[person.label] = { token: s.accessToken, deviceId, session: ci.json.attendance.id };

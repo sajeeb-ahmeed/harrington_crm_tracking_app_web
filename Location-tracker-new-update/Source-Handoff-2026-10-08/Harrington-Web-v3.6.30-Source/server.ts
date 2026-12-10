@@ -23,6 +23,7 @@ import { inspectCheckedInTracking } from "./lib/domain/tracking-watchdog";
 import { isNativeTokenAuthRequest } from "./lib/request-security";
 import { createLoginIdentityRateLimiter, createLoginNetworkRateLimiter } from "./lib/login-rate-limit";
 import { employeeOrAddressKey, rateLimitSubject, resolveRateLimitSubject } from "./lib/api-rate-limit";
+import { getMobileReleasePolicy, type MobileReleasePolicy } from "./lib/domain/mobile-release-policy";
 import { inspectCallRelay } from "./lib/domain/call-config";
 import { runLocationRetention } from "./lib/domain/location-retention";
 import { observeApiRequest, observeDatabaseProbe, pruneClientPerformanceEvents } from "./lib/domain/performance-monitor";
@@ -119,6 +120,33 @@ app.use(rateLimit({
   legacyHeaders: false,
   skip: (request) => request.path.startsWith("/_next/") || request.path === "/favicon.ico",
 }));
+// Retired app builds: every field-app request carries its build number. When
+// the release policy requires an update, refuse old builds with a clear
+// message and the new APK link (the app shows server messages as-is), so an
+// old install can neither sign in nor check in. Policy is cached for 60 s.
+let releasePolicyCache: { loadedAt: number; policy: MobileReleasePolicy } | null = null;
+const RELEASE_GATE_EXEMPT = new Set(["/api/mobile/release", "/api/health", "/api/realtime-health"]);
+app.use((request, response, nextMiddleware) => {
+  if (!request.path.startsWith("/api/") || RELEASE_GATE_EXEMPT.has(request.path)) return nextMiddleware();
+  const raw = request.headers["x-harrington-build-number"];
+  const build = typeof raw === "string" && /^\d+$/.test(raw) ? Number(raw) : null;
+  if (build === null) return nextMiddleware();
+  const decide = (policy: MobileReleasePolicy) => {
+    if (policy.enforcement !== "REQUIRE_UPDATE" || build >= policy.minimumBuild) return nextMiddleware();
+    response.status(426).json({
+      error: policy.androidApkUrl
+        ? `This version of Harrington Field is no longer supported. Install the new app from: ${policy.androidApkUrl}`
+        : "This version of Harrington Field is no longer supported. Ask your administrator for the new app.",
+      updateRequired: true,
+      minimumBuild: policy.minimumBuild,
+      androidApkUrl: policy.androidApkUrl,
+    });
+  };
+  if (releasePolicyCache && Date.now() - releasePolicyCache.loadedAt < 60_000) return decide(releasePolicyCache.policy);
+  getMobileReleasePolicy()
+    .then((policy) => { releasePolicyCache = { loadedAt: Date.now(), policy }; decide(policy); })
+    .catch(() => nextMiddleware()); // never block on a policy lookup failure
+});
 app.use("/api/local-login", createLoginIdentityRateLimiter({
   windowMs: config.loginRateLimitWindowMinutes * 60_000,
   limit: config.loginIdentityFailureLimit,
