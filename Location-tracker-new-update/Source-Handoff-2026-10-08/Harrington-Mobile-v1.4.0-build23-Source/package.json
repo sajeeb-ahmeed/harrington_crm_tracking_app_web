@@ -1,0 +1,100 @@
+{
+  "name": "harrington-field",
+  "version": "1.4.0",
+  "private": true,
+  "expo": {
+    "autolinking": {
+      "nativeModulesDir": "./modules",
+      "exclude": [
+        "expo-dev-client",
+        "expo-dev-launcher",
+        "expo-dev-menu",
+        "expo-dev-menu-interface"
+      ],
+      "android": {
+        "buildFromSource": [
+          "expo-location"
+        ]
+      }
+    },
+    "doctor": {
+      "reactNativeDirectoryCheck": {
+        "exclude": [
+          "device-audio",
+        "react-native-callkeep",
+          "react-native-webrtc"
+        ]
+      }
+    }
+  },
+  "main": "node_modules/expo/AppEntry.js",
+  "engines": {
+    "node": ">=22.13.0"
+  },
+  "scripts": {
+    "start": "expo start",
+    "android": "expo run:android",
+    "ios": "expo run:ios",
+    "assets": "node scripts/generate-assets.mjs",
+    "postinstall": "node scripts/patch-expo-location-android.mjs && node scripts/patch-react-native-callkeep-android.mjs",
+    "verify:native-patch": "node scripts/patch-expo-location-android.mjs --check && node scripts/patch-react-native-callkeep-android.mjs --check",
+    "prebuild": "expo prebuild",
+    "typecheck": "tsc --noEmit",
+    "validate:preview": "node --env-file-if-exists=.env scripts/validate-build-env.mjs preview android",
+    "validate:production:android": "node --env-file-if-exists=.env scripts/validate-build-env.mjs production android",
+    "validate:production:apk": "node --env-file-if-exists=.env scripts/validate-build-env.mjs production-apk android",
+    "validate:production:ios": "node --env-file-if-exists=.env scripts/validate-build-env.mjs production ios",
+    "eas-build-pre-install": "node scripts/validate-build-env.mjs",
+    "build:android:development": "npx --yes eas-cli@22.2.0 build --profile development --platform android",
+    "build:android:apk": "npx --yes eas-cli@22.2.0 build --profile preview --platform android",
+    "build:android:aab": "npx --yes eas-cli@22.2.0 build --profile production --platform android",
+    "build:android:production-apk": "npx --yes eas-cli@22.2.0 build --profile production-apk --platform android",
+    "build:ios": "npx --yes eas-cli@22.2.0 build --profile production --platform ios",
+    "update:preview": "npx --yes eas-cli@22.2.0 update --channel preview --environment preview",
+    "update:production": "npx --yes eas-cli@22.2.0 update --channel production --environment production"
+  },
+  "dependencies": {
+    "@config-plugins/react-native-webrtc": "^15.0.2",
+    "@expo-google-fonts/manrope": "0.4.2",
+    "@expo/vector-icons": "^15.1.1",
+    "@react-native-community/netinfo": "^12.0.1",
+    "@react-navigation/native": "7.3.17",
+    "@react-navigation/native-stack": "7.18.9",
+    "date-fns": "4.4.0",
+    "expo": "~57.0.25",
+    "expo-asset": "~57.0.18",
+    "expo-audio": "~57.0.5",
+    "expo-crypto": "~57.0.3",
+    "expo-device": "~57.0.2",
+    "expo-file-system": "~57.0.7",
+    "expo-font": "~57.0.4",
+    "expo-image-manipulator": "~57.0.20",
+    "expo-image-picker": "~57.0.20",
+    "expo-location": "~57.0.20",
+    "expo-notifications": "~57.0.21",
+    "expo-secure-store": "~57.0.4",
+    "expo-splash-screen": "~57.0.9",
+    "expo-sqlite": "~57.0.3",
+    "expo-system-ui": "~57.0.4",
+    "expo-task-manager": "~57.0.20",
+    "expo-updates": "~57.0.23",
+    "expo-video": "~57.0.5",
+    "react": "19.2.3",
+    "react-native": "0.86.3",
+    "react-native-callkeep": "^4.3.16",
+    "react-native-safe-area-context": "~5.7.0",
+    "react-native-screens": "~4.26.0",
+    "react-native-webrtc": "^124.0.8",
+    "socket.io-client": "^4.8.3",
+    "zustand": "5.0.15"
+  },
+  "devDependencies": {
+    "@config-plugins/react-native-callkeep": "^14.0.2",
+    "@types/react": "~19.2.2",
+    "sharp": "0.35.4",
+    "typescript": "~6.0.3"
+  },
+  "overrides": {
+    "uuid": "11.1.1"
+  }
+}

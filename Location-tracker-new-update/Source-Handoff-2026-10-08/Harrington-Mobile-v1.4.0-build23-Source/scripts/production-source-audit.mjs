@@ -1,0 +1,706 @@
+import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
+
+const read = (path) => readFile(path, "utf8");
+const checks = [];
+async function check(name, fn) {
+  try { await fn(); checks.push({ name, result: "PASS" }); console.log(`PASS ${name}`); }
+  catch (error) { const message = error instanceof Error ? error.message : String(error); checks.push({ name, result: "FAIL", error: message }); console.error(`FAIL ${name}: ${message}`); }
+}
+
+await check("consent storage and submissions require policy version 2", async () => {
+  const [session, consent, service] = await Promise.all([read("src/auth/session.ts"), read("src/screens/ConsentScreen.tsx"), read("src/tracking/service.ts")]);
+  assert.match(session, /LOCATION_CONSENT_VERSION = 2/);
+  assert.match(session, /hf_location_consent_v2/);
+  assert.match(consent, /LOCATION_CONSENT_VERSION/);
+  assert.match(service, /policyVersion:\s*LOCATION_CONSENT_VERSION/);
+});
+
+await check("consent screen exposes the promised sign-out action", async () => {
+  const source = await read("src/screens/ConsentScreen.tsx");
+  assert.match(source, /Sign out without accepting/);
+  assert.match(source, /resetAuth\(\);[\s\S]*logout\(\)\.catch/);
+});
+
+await check("refresh preserves credentials on retryable server failures", async () => {
+  const source = await read("src/api/auth.ts");
+  assert.match(source, /response\.status === 401 \|\| response\.status === 403/);
+  assert.doesNotMatch(source, /if \(!response\.ok\) \{\s*await Session\.clear\(\)/s);
+});
+
+await check("native authentication never participates in the browser cookie jar", async () => {
+  const [auth, client] = await Promise.all([read("src/api/auth.ts"), read("src/api/client.ts")]);
+  assert.match(auth, /api\/local-login[\s\S]*credentials:\s*"omit"/);
+  assert.match(auth, /api\/auth\/refresh[\s\S]*credentials:\s*"omit"/);
+  assert.match(client, /credentials:\s*"omit"/);
+  assert.match(auth, /X-Client-Platform/);
+  assert.match(auth, /clientPlatform:\s*"native"/);
+  assert.match(auth, /requireTokenResponse/);
+  assert.match(auth, /typeof data\.refreshToken !== "string"/);
+  assert.match(auth, /server did not return a valid mobile session/i);
+});
+
+await check("SecureStore receives only validated string authentication values", async () => {
+  const session = await read("src/auth/session.ts");
+  assert.match(session, /typeof refresh !== "string"/);
+  assert.match(session, /refresh\.length === 0/);
+  assert.match(session, /await writeSecure\(REFRESH_KEY, refresh\);[\s\S]*accessToken = access/);
+});
+
+await check("logout revokes online and securely retries server revocation after offline sign-out", async () => {
+  const [auth, session] = await Promise.all([read("src/api/auth.ts"), read("src/auth/session.ts")]);
+  assert.match(auth, /method:\s*"DELETE"/);
+  assert.match(auth, /setPendingRevocation\(refreshToken\)/);
+  assert.match(auth, /revokePendingRefreshToken/);
+  assert.match(auth, /await revokePendingRefreshToken\(\)/);
+  assert.match(auth, /setPendingRevocation\(refreshToken\)[\s\S]*await Session\.clear\(\)[\s\S]*revokeRefreshToken/);
+  assert.match(auth, /revokePushDevice\(accessToken\)/);
+  assert.match(auth, /api\/mobile\/push/);
+  assert.match(session, /hf_pending_refresh_revoke/);
+});
+
+await check("location uploader deletes only acknowledged or terminal events", async () => {
+  const source = await read("src/tracking/uploader.ts");
+  assert.match(source, /acceptedIds/);
+  assert.match(source, /skippedPoints/);
+  assert.match(source, /rejectedPoints/);
+  assert.match(source, /retryable === false/);
+  assert.doesNotMatch(source, /Queue\.deleteIds\(rows\.map/);
+});
+
+await check("uploader locking and backoff are tracking-session scoped", async () => {
+  const source = await read("src/tracking/uploader.ts");
+  assert.match(source, /new Map<string, Promise<FlushResult>>/);
+  assert.match(source, /new Map<string, \{ delayMs: number; nextAttemptAt: number \}>/);
+});
+
+await check("expired historical queues have an explicit terminal cleanup path", async () => {
+  const [uploader, queue] = await Promise.all([read("src/tracking/uploader.ts"), read("src/tracking/queue.ts")]);
+  assert.match(uploader, /response\.status === 410/);
+  assert.match(uploader, /deleteTrackingSession/);
+  assert.match(queue, /deleteTrackingSession/);
+});
+
+await check("overnight work windows apply the previous weekday after midnight", async () => {
+  const source = await read("src/tracking/policy.ts");
+  assert.match(source, /local\.day \+ 6\) % 7/);
+});
+
+await check("all checked-in tracking reconciliations require current consent", async () => {
+  const source = await read("src/tracking/service.ts");
+  assert.match(source, /current work-location consent must be accepted again/i);
+});
+
+await check("attendance recovery is employee-scoped and continues remote-device sessions safely", async () => {
+  const [database, queue, attendanceSync, service, home] = await Promise.all([
+    read("src/storage/database.ts"),
+    read("src/tracking/queue.ts"),
+    read("src/tracking/attendanceSync.ts"),
+    read("src/tracking/service.ts"),
+    read("src/screens/HomeScreen.tsx"),
+  ]);
+  assert.match(database, /pending_attendance_actions[\s\S]*employee_id TEXT/);
+  assert.match(queue, /getPendingCheckout\(employeeId: string\)/);
+  assert.match(queue, /WHERE employee_id = \? OR employee_id IS NULL/);
+  assert.match(attendanceSync, /no open attendance session\|already been closed/i);
+  assert.match(service, /attendanceRecoveryRequired: belongsToAnotherDevice/);
+  assert.match(service, /attendanceCheckedIn: attendance\.today\.checkedIn && !belongsToAnotherDevice/);
+  assert.match(home, /Check in here/);
+  assert.match(home, /checkInResult\.resumed/);
+});
+
+await check("release signing never defaults to the Android debug key", async () => {
+  const gradle = await read("android/app/build.gradle");
+  const buildTypes = gradle.slice(gradle.indexOf("buildTypes {"), gradle.indexOf("packagingOptions"));
+  const release = buildTypes.slice(buildTypes.indexOf("release {"));
+  assert.doesNotMatch(release, /signingConfig\s+signingConfigs\.debug/);
+  assert.match(release, /Release signing is supplied by EAS\/Gradle injected credentials/);
+});
+
+await check("runtime API configuration fails closed without an explicit base URL", async () => {
+  const env = await read("src/config/env.ts");
+  assert.doesNotMatch(env, /http:\/\//);
+  assert.match(env, /EXPO_PUBLIC_BASE_URL/);
+  assert.match(env, /\?\?\s*\n\s*""/);
+});
+
+await check("preview and production endpoints use HTTPS", async () => {
+  const source = await read("eas.json");
+  assert.doesNotMatch(source, /http:\/\//);
+  assert.doesNotMatch(source, /crm\.harrington\.com\.co/);
+  assert.match(source, /https:\/\/marketing\.harrington\.international/);
+});
+
+await check("OTA updates are checked, downloaded and applied without employee action", async () => {
+  const [app, updater] = await Promise.all([
+    read("App.tsx"),
+    read("src/updates/automaticUpdates.ts"),
+  ]);
+  assert.match(app, /applyAvailableUpdate\(\{ force: true \}\)/);
+  assert.match(app, /AppState\.addEventListener/);
+  assert.match(updater, /Updates\.checkForUpdateAsync\(\)/);
+  assert.match(updater, /Updates\.fetchUpdateAsync\(\)/);
+  assert.match(updater, /Updates\.reloadAsync\(\)/);
+  assert.match(updater, /RETRY_DELAYS_MS/);
+});
+
+await check("temporary Android DNS resolution failures recover without repeated user action", async () => {
+  const [network, auth, client] = await Promise.all([
+    read("src/api/network.ts"),
+    read("src/api/auth.ts"),
+    read("src/api/client.ts"),
+  ]);
+  assert.match(network, /unknownhost\|unable to resolve host\|no address associated with hostname/i);
+  assert.match(network, /DNS_RETRY_DELAYS_MS/);
+  assert.match(network, /connectexception/i);
+  assert.match(network, /AbortController/);
+  assert.match(network, /DEFAULT_TIMEOUT_MS = 15_000/);
+  assert.match(network, /TRANSIENT_HTTP_STATUSES/);
+  assert.match(network, /response\.status/);
+  assert.match(auth, /fetchWithDnsRecovery/);
+  assert.match(client, /fetchWithDnsRecovery/);
+});
+
+await check("check-in validates empty responses and recovers authoritative committed sessions", async () => {
+  const [home, client, policy] = await Promise.all([
+    read("src/screens/HomeScreen.tsx"),
+    read("src/api/client.ts"),
+    read("src/tracking/policy.ts"),
+  ]);
+  assert.match(client, /if \(!parsed \|\| data === null\)/);
+  assert.match(client, /!parsed \|\| data === null/);
+  assert.match(client, /networkOptions\.retryTransient/);
+  assert.match(home, /validCheckInResponse/);
+  assert.match(home, /getAttendanceState\(\)\.catch/);
+  assert.match(home, /attendance\.today\.deviceId !== deviceId/);
+  assert.match(home, /activateTrackingAfterCheckIn/);
+  assert.match(home, /then\(\(\) => reconcileTracking\(\)\)/);
+  assert.match(policy, /validConfig/);
+  assert.match(policy, /cachedConfig/);
+});
+
+await check("native login and home notices recover cleanly from incomplete proxy responses", async () => {
+  const [auth, home] = await Promise.all([
+    read("src/api/auth.ts"),
+    read("src/screens/HomeScreen.tsx"),
+  ]);
+  assert.match(auth, /retryTransient:\s*true/);
+  assert.match(auth, /retryDelaysMs:\s*\[0, 1_000, 2_500\]/);
+  assert.match(home, /message && message !== displayTrackingError/);
+});
+
+await check("mobile-data and Wi-Fi transitions retry attendance safely", async () => {
+  const [network, client, home, attendanceSync, syncService] = await Promise.all([
+    read("src/api/network.ts"),
+    read("src/api/client.ts"),
+    read("src/screens/HomeScreen.tsx"),
+    read("src/tracking/attendanceSync.ts"),
+    read("src/sync/service.ts"),
+  ]);
+  assert.match(network, /connectexception/);
+  assert.match(network, /retryDelaysMs/);
+  assert.match(client, /networkOptions\.retryTransient/);
+  assert.match(home, /idempotencyKey/);
+  assert.match(home, /retryDelaysMs:\s*\[0, 1_000, 2_500, 5_000\]/);
+  assert.match(attendanceSync, /retryDelaysMs:\s*\[0, 1_000, 2_500, 5_000\]/);
+  assert.match(syncService, /NetInfo\.addEventListener/);
+  assert.match(syncService, /network\.isConnected/);
+});
+
+
+await check("v1.4.0 identifies itself consistently and sends release metadata", async () => {
+  const [env, config, client, auth, consent] = await Promise.all([
+    read("src/config/env.ts"), read("app.config.js"), read("src/api/client.ts"), read("src/api/auth.ts"), read("src/screens/ConsentScreen.tsx"),
+  ]);
+  assert.match(env, /APP_VERSION:\s*"1\.4\.0"/);
+  assert.match(env, /BUILD_NUMBER:\s*Constants\.androidManifest\?\.versionCode\s*\?\?\s*23/);
+  assert.match(config, /version:\s*"1\.4\.0"/);
+  assert.match(config, /versionCode:\s*23/);
+  assert.match(config, /buildNumber:\s*"23"/);
+  assert.match(client, /X-Harrington-App-Version/);
+  assert.match(client, /X-Harrington-Build-Number/);
+  assert.match(auth, /X-Harrington-App-Version/);
+  assert.match(consent, /buildNumber:\s*ENV\.BUILD_NUMBER/);
+});
+
+await check("production Android manifest blocks unnecessary overlay storage and cleartext access while retaining call vibration", async () => {
+  const [manifest, config, gradleProps, hardening] = await Promise.all([
+    read("android/app/src/main/AndroidManifest.xml"), read("app.config.js"), read("android/gradle.properties"), read("plugins/withProductionAndroidHardening.js"),
+  ]);
+  assert.match(manifest, /android\.permission\.SYSTEM_ALERT_WINDOW" tools:node="remove"/);
+  assert.match(manifest, /android\.permission\.READ_EXTERNAL_STORAGE" tools:node="remove"/);
+  assert.match(manifest, /android\.permission\.WRITE_EXTERNAL_STORAGE" tools:node="remove"/);
+  assert.match(manifest, /android\.permission\.VIBRATE/);
+  assert.doesNotMatch(manifest, /android\.permission\.VIBRATE" tools:node="remove"/);
+  assert.match(manifest, /android\.permission\.CAMERA" tools:node="remove"/);
+  assert.match(manifest, /usesCleartextTraffic="false"/);
+  assert.match(config, /blockedPermissions/);
+  assert.match(config, /android\.permission\.SYSTEM_ALERT_WINDOW/);
+  assert.match(config, /android\.permission\.CAMERA/);
+  assert.match(hardening, /"tools:node": "remove"/);
+  assert.match(gradleProps, /EX_DEV_CLIENT_NETWORK_INSPECTOR=false/);
+});
+
+await check("production packages use ABI targeting, R8, resource shrinking, and compact assets", async () => {
+  const [eas, hardening, home, discover, nav] = await Promise.all([
+    read("eas.json"),
+    read("plugins/withProductionAndroidHardening.js"),
+    read("src/screens/HomeScreen.tsx"),
+    read("src/screens/DiscoverScreen.tsx"),
+    read("src/components/FieldBottomNav.tsx"),
+  ]);
+  assert.match(eas, /"production-apk"[\s\S]*?"HARRINGTON_ANDROID_ABIS":\s*"arm64-v8a"/);
+  assert.match(hardening, /android\.enableMinifyInReleaseBuilds["']?:\s*["']true/);
+  assert.match(hardening, /android\.enableShrinkResourcesInReleaseBuilds["']?:\s*["']true/);
+  assert.match(hardening, /expo\.useLegacyPackaging["']?:\s*["']true/);
+  assert.match(home, /emerald-brass-shower-hero-v2\.webp/);
+  assert.match(discover, /prestige-faucet-discover\.webp/);
+  assert.match(nav, /@expo\/vector-icons\/Feather/);
+});
+
+await check("Android background jobs have the boot persistence permission required by TaskManager", async () => {
+  const [manifest, config] = await Promise.all([
+    read("android/app/src/main/AndroidManifest.xml"),
+    read("app.config.js"),
+  ]);
+  assert.match(manifest, /android\.permission\.RECEIVE_BOOT_COMPLETED/);
+  assert.match(config, /"RECEIVE_BOOT_COMPLETED"/);
+});
+
+await check("checked-in Android recovery is boot-aware and battery-optimization controlled", async () => {
+  const [manifest, config, receiver, module, reliability, service, patcher, login] = await Promise.all([
+    read("android/app/src/main/AndroidManifest.xml"),
+    read("app.config.js"),
+    read("android/app/src/main/java/com/harrington/field/WorkSessionRecoveryReceiver.kt"),
+    read("android/app/src/main/java/com/harrington/field/WorkSessionServiceModule.kt"),
+    read("src/tracking/nativeReliability.ts"),
+    read("src/tracking/service.ts"),
+    read("scripts/patch-expo-location-android.mjs"),
+    read("src/screens/LoginScreen.tsx"),
+  ]);
+  assert.match(manifest, /android\.permission\.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS/);
+  assert.match(config, /REQUEST_IGNORE_BATTERY_OPTIMIZATIONS/);
+  assert.match(manifest, /WorkSessionRecoveryReceiver/);
+  assert.match(receiver, /ACTION_BOOT_COMPLETED/);
+  assert.match(receiver, /ACTION_MY_PACKAGE_REPLACED/);
+  assert.match(receiver, /KEY_RECOVERY_PENDING/);
+  assert.match(module, /isIgnoringBatteryOptimizations/);
+  assert.match(module, /getHistoricalProcessExitReasons/);
+  assert.match(module, /ApplicationExitInfo\.REASON_USER_REQUESTED/);
+  assert.match(reliability, /requestBatteryOptimizationExemption/);
+  assert.match(service, /setNativeWorkSessionState\(true, session\.id\)/);
+  assert.match(service, /recordStoppedProcessIncident/);
+  assert.match(service, /APP_PROCESS_STOPPED_DURING_WORK_SESSION/);
+  assert.match(patcher, /HARRINGTON_FGS_BOOT_RECOVERY_V2/);
+  assert.match(patcher, /ACCESS_BACKGROUND_LOCATION/);
+  assert.match(login, /requestTrackingPermissions/);
+  assert.match(login, /requestBatteryReliability/);
+});
+
+await check("standard Android consent and runtime permission flow is explicit", async () => {
+  const [gitignore, nativeModule, permissions, consent, notifications, calls, chat, app, env, config, packageJson] = await Promise.all([
+    read(".gitignore"),
+    read("modules/device-audio/android/src/main/java/expo/modules/harringtonaudio/DeviceAudioModule.kt"),
+    read("src/tracking/permissions.ts"),
+    read("src/screens/ConsentScreen.tsx"),
+    read("src/notifications/service.ts"),
+    read("src/calls/CallProvider.tsx"),
+    read("src/screens/ChatRoomScreen.tsx"),
+    read("App.tsx"),
+    read("src/config/env.ts"),
+    read("app.config.js"),
+    read("package.json"),
+  ]);
+  assert.match(gitignore, /^\/android\/$/m);
+  assert.doesNotMatch(gitignore, /^android\/$/m);
+  assert.match(nativeModule, /Name\("HarringtonDeviceAudio"\)/);
+  assert.doesNotMatch(nativeModule, /RestrictionsManager|DevicePolicyManager|applicationRestrictions/);
+  assert.match(permissions, /requestForegroundPermissionsAsync\(\)[\s\S]*requestBackgroundPermissionsAsync\(\)/);
+  assert.doesNotMatch(permissions, /verifyEnterpriseDevice/);
+  assert.match(consent, /Agree and set up work access/);
+  assert.match(consent, /requestTrackingPermissions\(\)/);
+  assert.doesNotMatch(consent, /requestRecordingPermissionsAsync|configureNativeCalling/);
+  assert.match(consent, /requestNotificationPermission\(\)/);
+  assert.match(consent, /needed for checking in and recording a work session/i);
+  assert.match(consent, /MANDATORY_LOCATION_ACCESS_DENIED/);
+  assert.doesNotMatch(consent, /resetAuth\(`Work-session access requires attention/);
+  assert.match(notifications, /Notifications\.requestPermissionsAsync\(\)/);
+  assert.match(calls, /requestRecordingPermissionsAsync\(\)/);
+  assert.match(chat, /requestRecordingPermissionsAsync\(\)/);
+  assert.doesNotMatch(app, /configureNativeCalling\(\)/);
+  assert.match(calls, /getRecordingPermissionsAsync\(\)[\s\S]*A previous work call is available/);
+  for (const source of [app, env, config, packageJson]) assert.doesNotMatch(source, /ENTERPRISE_REQUIRED|enterprise-device-state|Device Owner|Fully Managed/);
+  assert.match(config, /"FOREGROUND_SERVICE_LOCATION"/);
+  assert.match(config, /"RECORD_AUDIO"/);
+  assert.match(packageJson, /"nativeModulesDir": "\.\/modules"/);
+});
+
+await check("audio calls verify the production realtime service before opening media", async () => {
+  const [calls, realtime] = await Promise.all([
+    read("src/calls/CallProvider.tsx"),
+    read("src/chat/realtime.ts"),
+  ]);
+  assert.match(realtime, /waitForChatSocketConnection/);
+  assert.match(realtime, /connect_error/);
+  assert.match(calls, /api\/realtime-health/);
+  assert.match(calls, /const socket = await ensureRealtimeReady\(\);[\s\S]*await prepareMedia\(\)/);
+  assert.match(calls, /await prepareMedia\(\);[\s\S]*getRecordingPermissionsAsync\(\)[\s\S]*getAudioTracks\(\)[\s\S]*call:start/);
+  assert.match(calls, /No call was placed/);
+  assert.match(calls, /live calling service did not respond/i);
+});
+
+await check("phase 4 calls support lock-screen delivery and network recovery", async () => {
+  const [config, manifest, app, nativeCalling, backgroundCall, calls, consent, packageJson] = await Promise.all([
+    read("app.config.js"),
+    read("android/app/src/main/AndroidManifest.xml"),
+    read("App.tsx"),
+    read("src/calls/nativeCalling.ts"),
+    read("src/calls/backgroundIncomingCall.ts"),
+    read("src/calls/CallProvider.tsx"),
+    read("src/screens/ConsentScreen.tsx"),
+    read("package.json"),
+  ]);
+  assert.match(packageJson, /"react-native-callkeep"/);
+  assert.match(packageJson, /"@react-native-community\/netinfo"/);
+  assert.match(config, /"USE_FULL_SCREEN_INTENT"/);
+  assert.match(config, /@config-plugins\/react-native-callkeep/);
+  assert.match(manifest, /VoiceConnectionService/);
+  assert.match(manifest, /android:showWhenLocked="true"/);
+  assert.match(manifest, /android:turnScreenOn="true"/);
+  assert.match(app, /registerIncomingCallBackgroundTask/);
+  assert.match(nativeCalling, /displayIncomingCall/);
+  assert.match(nativeCalling, /backToForeground/);
+  assert.match(backgroundCall, /Notifications\.registerTaskAsync/);
+  assert.match(backgroundCall, /CHAT_CALL_INCOMING/);
+  const callkeepPatch = await read("scripts/patch-react-native-callkeep-android.mjs");
+  assert.match(callkeepPatch, /HARRINGTON_NEW_ARCH_CALLKEEP_V1/);
+  assert.match(callkeepPatch, /TurboModule parser rejects two @ReactMethod exports/);
+  assert.match(calls, /NetInfo\.addEventListener/);
+  assert.match(calls, /iceRestart:\s*true/);
+  assert.match(calls, /call:diagnostic/);
+  assert.match(calls, /getRecordingPermissionsAsync\(\)[\s\S]*A previous work call is available/);
+  assert.match(consent, /Android phone-account integration/);
+});
+
+await check("mandatory location enforcement records incidents and signs out without changing checked-in sampling", async () => {
+  const [service, session, queue, nativeService, application, hardening] = await Promise.all([
+    read("src/tracking/service.ts"),
+    read("src/auth/session.ts"),
+    read("src/tracking/queue.ts"),
+    read("android/app/src/main/java/com/harrington/field/WorkSessionServiceModule.kt"),
+    read("android/app/src/main/java/com/harrington/field/MainApplication.kt"),
+    read("plugins/withProductionAndroidHardening.js"),
+  ]);
+  assert.match(service, /pauseForMandatoryLocationAccess/);
+  assert.doesNotMatch(service, /await logout\(\)/);
+  assert.match(service, /setPendingPermissionIncident/);
+  assert.match(service, /incidentDetectedAt: incident\?\.recordedAt/);
+  assert.match(service, /distanceInterval: 0/);
+  assert.match(service, /pausesUpdatesAutomatically: false/);
+  assert.match(service, /killServiceOnDestroy: false/);
+  assert.match(session, /hf_location_permission_decision_v1/);
+  assert.match(session, /hf_pending_location_permission_incident_v1/);
+  assert.match(session, /hf_auth_notice_v1/);
+  assert.match(service, /HarringtonWorkSessionService/);
+  assert.match(nativeService, /stopService\(intent\)/);
+  assert.match(application, /add\(WorkSessionServicePackage\(\)\)/);
+  assert.match(hardening, /WorkSessionServiceModule\.kt/);
+  assert.match(queue, /INSERT INTO pending_points/);
+});
+
+await check("native build numbers are deterministic and match the API release metadata", async () => {
+  const [eas, env, config, androidGradle] = await Promise.all([
+    read("eas.json"),
+    read("src/config/env.ts"),
+    read("app.config.js"),
+    read("android/app/build.gradle"),
+  ]);
+  assert.match(eas, /"appVersionSource": "local"/);
+  assert.doesNotMatch(eas, /"autoIncrement": true/);
+  assert.match(env, /BUILD_NUMBER:\s*Constants\.androidManifest\?\.versionCode\s*\?\?\s*23/);
+  assert.match(config, /versionCode:\s*23/);
+  assert.match(config, /buildNumber:\s*"23"/);
+  assert.match(config, /bundleIdentifier:\s*"com\.harrington\.field"/);
+  assert.match(androidGradle, /versionCode 23/);
+  assert.match(androidGradle, /versionName "1\.4\.0"/);
+});
+
+await check("Expo SDK 57 dependencies use the tested compatibility matrix", async () => {
+  const packageJson = JSON.parse(await read("package.json"));
+  const expected = {
+    expo: "~57.0.25",
+    "expo-file-system": "~57.0.7",
+    "expo-video": "~57.0.5",
+    "expo-image-manipulator": "~57.0.20",
+    "expo-location": "~57.0.20",
+    "expo-secure-store": "~57.0.4",
+    "expo-sqlite": "~57.0.3",
+    "expo-system-ui": "~57.0.4",
+    "expo-task-manager": "~57.0.20",
+    "expo-updates": "~57.0.23",
+    "expo-audio": "~57.0.5",
+    "expo-device": "~57.0.2",
+    "expo-notifications": "~57.0.21",
+    "@expo-google-fonts/manrope": "0.4.2",
+    "react-native": "0.86.3",
+  };
+  assert.deepEqual(Object.fromEntries(Object.keys(expected).map((name) => [name, packageJson.dependencies[name]])), expected);
+  assert.equal(packageJson.dependencies["expo-dev-client"], undefined);
+  assert.ok(packageJson.expo.autolinking.exclude.includes("expo-dev-client"));
+  const patcher = await read("scripts/patch-expo-location-android.mjs");
+  assert.match(patcher, /"57\.0\.14"/);
+});
+
+await check("Expo OTA updates are production-channel and runtime compatible", async () => {
+  const [config, eas] = await Promise.all([read("app.config.js"), read("eas.json")]);
+  assert.match(config, /policy:\s*"appVersion"/);
+  assert.match(config, /https:\/\/u\.expo\.dev\/\$\{projectId\}/);
+  assert.match(config, /checkAutomatically:\s*"ON_LOAD"/);
+  assert.match(config, /"expo-channel-name":\s*updateChannel/);
+  assert.match(eas, /"production-apk":\s*\{[\s\S]*?"channel":\s*"production"/);
+  assert.match(eas, /"production":\s*\{[\s\S]*?"channel":\s*"production"/);
+});
+
+await check("Native sign-in isolates shared-network failures without exposing the email", async () => {
+  const [auth, retry] = await Promise.all([read("src/api/auth.ts"), read("src/api/loginRetry.ts")]);
+  assert.match(auth, /Crypto\.digestStringAsync/);
+  assert.match(auth, /Crypto\.CryptoDigestAlgorithm\.SHA256/);
+  assert.match(auth, /"X-Harrington-Login-Key": identityKey/);
+  assert.match(auth, /email: normalizedEmail/);
+  assert.match(auth, /loginErrorWithRetry\(response/);
+  assert.match(retry, /retry-after/);
+  assert.match(retry, /Try again in \$\{wait\}/);
+});
+
+await check("Professional Manrope typography is bundled and applied across mobile surfaces", async () => {
+  const [app, typography, login, home, visits, chat, chatRoom, discover, profile, consent, bottomNav, ui] = await Promise.all([
+    read("App.tsx"),
+    read("src/theme/typography.ts"),
+    read("src/screens/LoginScreen.tsx"),
+    read("src/screens/HomeScreen.tsx"),
+    read("src/screens/VisitsScreen.tsx"),
+    read("src/screens/ChatScreen.tsx"),
+    read("src/screens/ChatRoomScreen.tsx"),
+    read("src/screens/DiscoverScreen.tsx"),
+    read("src/screens/ProfileScreen.tsx"),
+    read("src/screens/ConsentScreen.tsx"),
+    read("src/components/FieldBottomNav.tsx"),
+    read("src/components/ui.tsx"),
+  ]);
+  assert.match(app, /useFonts\(fontAssets\)/);
+  assert.doesNotMatch(typography, /CormorantGaramond/);
+  assert.match(typography, /Manrope_800ExtraBold/);
+  for (const source of [login, home, visits, chat, chatRoom, discover, profile, consent, bottomNav, ui]) {
+    assert.match(source, /fonts\./);
+    assert.doesNotMatch(source, /fontFamily:\s*"serif"/);
+  }
+});
+
+await check("SafeAreaView comes from the maintained safe-area package", async () => {
+  const source = await read("src/components/ui.tsx");
+  assert.match(source, /import \{ SafeAreaView \} from "react-native-safe-area-context"/);
+  assert.doesNotMatch(source, /Pressable,[\s\S]*SafeAreaView,[\s\S]*from "react-native"/);
+});
+
+await check("Home work area and bottom navigation respect live device context", async () => {
+  const home = await read("src/screens/HomeScreen.tsx");
+  const bottomNav = await read("src/components/FieldBottomNav.tsx");
+  assert.match(home, /useFocusEffect/);
+  assert.match(home, /refreshCurrentPlace/);
+  assert.match(home, /CURRENT WORK AREA/);
+  assert.doesNotMatch(home, /CURRENT LOCATION/);
+  assert.match(home, /name="briefcase"/);
+  assert.match(home, /name="calendar"/);
+  assert.doesNotMatch(home, /ASSIGNED BASE/);
+  assert.match(bottomNav, /useSafeAreaInsets/);
+  assert.match(bottomNav, /Math\.max\(insets\.bottom, 8\)/);
+  assert.match(bottomNav, /paddingBottom: bottomInset/);
+});
+
+await check("Mobile about surfaces retain the developer reference", async () => {
+  const ui = await read("src/components/ui.tsx");
+  const profile = await read("src/screens/ProfileScreen.tsx");
+  const discover = await read("src/screens/DiscoverScreen.tsx");
+  assert.match(ui, /Developed by/);
+  assert.match(ui, /sajib\.dev\.cv/);
+  assert.match(profile, /<DevelopmentCredit \/>/);
+  assert.match(discover, /<DevelopmentCredit \/>/);
+});
+
+await check("Profile and chat image uploads use scoped picker access and resilient native transports", async () => {
+  const [uploads, protectedImage, profile, home, chatList, chat] = await Promise.all([
+    read("src/api/uploads.ts"),
+    read("src/components/AuthenticatedImage.tsx"),
+    read("src/screens/ProfileScreen.tsx"),
+    read("src/screens/HomeScreen.tsx"),
+    read("src/screens/ChatScreen.tsx"),
+    read("src/screens/ChatRoomScreen.tsx"),
+  ]);
+  assert.match(uploads, /manipulateAsync/);
+  assert.match(uploads, /SaveFormat\.JPEG/);
+  assert.match(uploads, /uploadNativeFileJson/);
+  assert.match(uploads, /UploadType\.MULTIPART/);
+  assert.match(uploads, /UploadType\.BINARY_CONTENT/);
+  assert.match(uploads, /\[404, 405, 501\]/);
+  assert.match(uploads, /from "expo-file-system"/);
+  assert.match(uploads, /new File\(file\.uri\)/);
+  assert.doesNotMatch(uploads, /form\.append\(field, file as unknown as Blob\)/);
+  assert.match(profile, /prepareImageForUpload/);
+  assert.match(profile, /uploadNativeBinaryFileJson/);
+  assert.match(profile, /Verifying saved changes/);
+  assert.match(profile, /tap Save again to retry/);
+  assert.match(chat, /prepareImageForUpload/);
+  assert.doesNotMatch(chat, /fetch\(picked\.uri\)/);
+  assert.doesNotMatch(profile + chat, /requestMediaLibraryPermissionsAsync/);
+  assert.match(protectedImage, /File\.downloadFileAsync/);
+  assert.match(protectedImage, /Paths\.cache/);
+  assert.match(protectedImage, /Authorization: `Bearer \$\{accessToken\}`/);
+  assert.match(protectedImage, /await refresh\(\)/);
+  for (const source of [profile, home, chatList, chat]) assert.match(source, /AuthenticatedImage/);
+  assert.doesNotMatch(profile + home + chatList + chat, /<Image[^>]+api\/(?:photos|chat-attachments)[^>]+Authorization/);
+});
+
+await check("Top-level navigation avoids duplicate back-stack routes and refreshes data on focus", async () => {
+  const [navigation, bottomNav, home, profile, chat] = await Promise.all([
+    read("src/navigation/index.tsx"),
+    read("src/components/FieldBottomNav.tsx"),
+    read("src/screens/HomeScreen.tsx"),
+    read("src/screens/ProfileScreen.tsx"),
+    read("src/screens/ChatScreen.tsx"),
+  ]);
+  assert.match(navigation, /animation:\s*"fade_from_bottom"/);
+  assert.match(bottomNav, /navigation\.replace\(item\.route\)/);
+  assert.match(home, /accessibilityLabel="Open field visits"/);
+  assert.match(home, /navigation\.replace\("Visits"\)/);
+  assert.match(profile, /useFocusEffect/);
+  assert.match(chat, /useFocusEffect/);
+});
+
+await check("Offline-first app mutations are durable and automatically retried", async () => {
+  const [database, queue, service, profile, chat] = await Promise.all([
+    read("src/storage/database.ts"),
+    read("src/sync/offlineQueue.ts"),
+    read("src/sync/service.ts"),
+    read("src/screens/ProfileScreen.tsx"),
+    read("src/screens/ChatRoomScreen.tsx"),
+  ]);
+  assert.match(database, /pending_mutations/);
+  assert.match(database, /app_cache/);
+  assert.match(queue, /clientMutationId|CHAT_MESSAGE/);
+  assert.match(service, /setInterval\(\(\) => void syncAppMutations\(\), 15_000\)/);
+  assert.match(profile, /PROFILE_UPDATE/);
+  assert.match(chat, /delivery: \{ state: "PENDING"/);
+});
+
+await check("Push alerts are opt-in, device scoped and backed by the production API", async () => {
+  const [config, app, notificationService, callProvider, screen] = await Promise.all([
+    read("app.config.js"),
+    read("App.tsx"),
+    read("src/notifications/service.ts"),
+    read("src/calls/CallProvider.tsx"),
+    read("src/screens/NotificationsScreen.tsx"),
+  ]);
+  assert.match(config, /expo-notifications/);
+  assert.match(notificationService, /requestPermissionsAsync/);
+  assert.match(notificationService, /\/api\/mobile\/push/);
+  assert.match(notificationService, /AndroidImportance\.MAX/);
+  assert.match(notificationService, /INCOMING_CALL_CATEGORY/);
+  assert.match(app, /registerPushNotifications\(\)/);
+  assert.match(callProvider, /addNotificationResponseReceivedListener/);
+  assert.match(callProvider, /getLastNotificationResponseAsync/);
+  assert.match(screen, /Enable device alerts/);
+});
+
+await check("Enhanced chat supports search replies forwarding voice receipts and offline sending", async () => {
+  const [screen, types] = await Promise.all([read("src/screens/ChatRoomScreen.tsx"), read("src/chat/types.ts")]);
+  assert.match(screen, /Search this conversation/);
+  assert.match(screen, /replyToMessageId/);
+  assert.match(screen, /forwardedFromMessageId/);
+  assert.match(screen, /useAudioRecorder/);
+  assert.match(screen, /mediaTypes: \["images", "videos"\]/);
+  assert.match(screen, /useVideoPlayer/);
+  assert.match(screen, /<VideoView/);
+  assert.match(screen, /Read \$\{item\.delivery\?\.readByCount/);
+  assert.match(types, /"PENDING" \| "DELIVERED" \| "READ"/);
+});
+
+await check("checked-in location capture and upload target five-second freshness", async () => {
+  const [env, service, policy] = await Promise.all([read("src/config/env.ts"), read("src/tracking/service.ts"), read("src/tracking/policy.ts")]);
+  assert.match(env, /LOCATION_SAMPLE_MS: 5_000/);
+  assert.match(env, /UPLOAD_DEBOUNCE_MS: 15_000/);
+  assert.match(env, /POLICY_RECHECK_MS: 60_000/);
+  assert.match(env, /HEALTH_REPORT_MS: 30_000/);
+  assert.match(service, /ENV\.HEALTH_REPORT_MS/);
+  assert.match(service, /timeInterval: intervalMs/);
+  assert.match(service, /distanceInterval: 0/);
+  assert.match(service, /pausesUpdatesAutomatically: false/);
+  assert.match(policy, /shouldTrack: true/);
+  assert.match(policy, /Active checked-in work session/);
+});
+
+await check("tracking telemetry is session-scoped and cannot inherit a prior visit's last point", async () => {
+  const [database, queue, uploader, health] = await Promise.all([
+    read("src/storage/database.ts"),
+    read("src/tracking/queue.ts"),
+    read("src/tracking/uploader.ts"),
+    read("src/tracking/health.ts"),
+  ]);
+  assert.match(database, /tracking_sequence/);
+  assert.match(queue, /sessionChanged/);
+  assert.match(queue, /sessionChanged \? null : previous\?\.last_captured_at/);
+  assert.match(queue, /sessionChanged \? null : previous\?\.last_sequence_number/);
+  assert.match(uploader, /sequenceNumber/);
+  assert.match(health, /lastSequenceNumber/);
+});
+
+await check("device-health evidence includes hardware identity for administrator reliability guidance", async () => {
+  const health = await read("src/tracking/health.ts");
+  assert.match(health, /from "expo-device"/);
+  assert.match(health, /manufacturer: Device\.manufacturer/);
+  assert.match(health, /modelName: Device\.modelName/);
+  assert.match(health, /osVersion: Device\.osVersion/);
+});
+
+await check("chat keeps work-context metadata private from the employee message bubble", async () => {
+  const room = await read("src/screens/ChatRoomScreen.tsx");
+  assert.doesNotMatch(room, /Visit context confirmed|visitContextText|styles\.visitContext/);
+  assert.match(room, /getMessageLocationSnapshot\(\)/);
+  assert.match(room, /locationMode: location \? "WORK_SESSION_AUTO"/);
+});
+
+await check("Performance and staged roadmap features are reachable", async () => {
+  const [navigation, visits, performance, discover] = await Promise.all([
+    read("src/navigation/index.tsx"),
+    read("src/screens/VisitsScreen.tsx"),
+    read("src/screens/PerformanceScreen.tsx"),
+    read("src/screens/DiscoverScreen.tsx"),
+  ]);
+  assert.match(navigation, /PerformanceScreen/);
+  assert.match(visits, /navigation\.(?:navigate|push)\("Performance"\)/);
+  assert.match(performance, /\/api\/mobile\/performance/);
+  assert.match(discover, /Smart visit workflow/);
+  assert.match(discover, /Daily visit planner/);
+  assert.match(discover, /Expense claims/);
+});
+
+await check("phase 3 telemetry is durable, authenticated and non-blocking", async () => {
+  const [telemetry, database, client, navigation, image, app] = await Promise.all([
+    read("src/telemetry/performance.ts"),
+    read("src/storage/database.ts"),
+    read("src/api/client.ts"),
+    read("src/navigation/index.tsx"),
+    read("src/components/AuthenticatedImage.tsx"),
+    read("App.tsx"),
+  ]);
+  assert.match(database, /CREATE TABLE IF NOT EXISTS performance_events/);
+  assert.match(telemetry, /Authorization: `Bearer \$\{access\}`/);
+  assert.match(telemetry, /MOBILE_CRASH/);
+  assert.match(client, /MOBILE_API/);
+  assert.match(navigation, /MOBILE_SCREEN/);
+  assert.match(image, /PHOTO_FAILURE/);
+  assert.match(app, /flushPerformanceEvents/);
+});
+
+const failures = checks.filter((item) => item.result === "FAIL");
+console.log(JSON.stringify({ audit: "Harrington Field production source audit", passCount: checks.length - failures.length, failureCount: failures.length, result: failures.length ? "FAIL" : "PASS", failures }, null, 2));
+if (failures.length) process.exitCode = 1;
