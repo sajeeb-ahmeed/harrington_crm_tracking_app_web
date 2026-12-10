@@ -1,0 +1,17 @@
+# Keep the build context small and keep secrets out of the image.
+node_modules
+.next
+dist
+.env
+.env.*
+!.env.vps.example
+storage
+*.log
+logs
+.git
+.github
+deploy
+scripts
+tests
+*.md
+!README.md
