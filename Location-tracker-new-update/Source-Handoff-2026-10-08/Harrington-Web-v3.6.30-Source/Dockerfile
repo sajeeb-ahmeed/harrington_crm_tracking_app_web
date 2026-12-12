@@ -51,15 +51,15 @@ ENV NODE_ENV=production \
     UPLOAD_ROOT=/app/storage/uploads
 # Coolify's own health probe runs curl inside the container.
 RUN apt-get update  && apt-get install -y --no-install-recommends curl ca-certificates tzdata  && rm -rf /var/lib/apt/lists/*
-COPY --from=builder /app/package.json ./package.json
+COPY --from=builder --chown=node:node /app/package.json ./package.json
 # next.config.ts is read at runtime: it sets the versioned asset prefix that the
 # built pages link to (/__harrington-assets/v<version>/) and the security headers.
-COPY --from=builder /app/next.config.ts ./next.config.ts
-COPY --from=builder /app/node_modules ./node_modules
-COPY --from=builder /app/.next ./.next
-COPY --from=builder /app/dist ./dist
-COPY --from=builder /app/public ./public
-COPY --from=builder /app/app.js ./app.js
+COPY --from=builder --chown=node:node /app/next.config.ts ./next.config.ts
+COPY --from=builder --chown=node:node /app/node_modules ./node_modules
+COPY --from=builder --chown=node:node /app/.next ./.next
+COPY --from=builder --chown=node:node /app/dist ./dist
+COPY --from=builder --chown=node:node /app/public ./public
+COPY --from=builder --chown=node:node /app/app.js ./app.js
 # Persistent storage for profile photos + chat attachments (db/gridfs.ts
 # writes files under UPLOAD_ROOT). Mount a Coolify persistent volume at
 # /app/storage — without it every redeploy wipes all uploaded files.
