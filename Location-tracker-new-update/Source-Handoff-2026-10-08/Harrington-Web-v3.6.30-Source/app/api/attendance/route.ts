@@ -151,13 +151,18 @@ export async function GET(request: Request) {
     const to = url.searchParams.get("to");
     if (status && status !== "ALL") filter.status = status;
     if (from || to) filter.date = { ...(from ? { $gte: from } : {}), ...(to ? { $lte: to } : {}) };
-    const total = await AttendanceSession.countDocuments(filter);
+    // Sort, page and count in MySQL when it evaluates the whole filter; the
+    // generic path loads every matching session into Node.
+    const pushedTotal = await AttendanceSession.countPushedAttendance(filter);
+    const total = pushedTotal ?? await AttendanceSession.countDocuments(filter);
     const safePage = boundedPage(page, total, limit);
     const generatedAt = new Date();
     const timeZone = await configuredBusinessTimeZone();
     const todayDate = businessDate(generatedAt, timeZone);
     const [rows, users, active, todayRows] = await Promise.all([
-      AttendanceSession.find(filter).sort({ checkInTime: -1 }).skip((safePage - 1) * limit).limit(limit).lean(),
+      (pushedTotal != null
+        ? AttendanceSession.pagePushedAttendanceByCheckIn(filter, (safePage - 1) * limit, limit).then((page) => page ?? [])
+        : AttendanceSession.find(filter).sort({ checkInTime: -1 }).skip((safePage - 1) * limit).limit(limit).lean()),
       User.find({ id: { $in: scopedIds } }).select("id name employeeId role photoKey location department designation").lean(),
       AttendanceSession.findOne({ employeeId: actor.id, status: "OPEN" }).lean(),
       AttendanceSession.find({ employeeId: actor.id, date: todayDate }).select("id date status closureType checkInTime checkOutTime workingDurationMinutes").sort({ checkInTime: -1 }).lean(),
@@ -441,6 +446,9 @@ export async function POST(request: Request) {
           });
         }
         emitRealtime("attendance:update", { employeeId: actor.id, action: "CHECK_OUT", reason: "DEVICE_SWITCH", attendanceSessionId: switchedSession.id, deviceId: switchedSession.deviceId }, [`attendance:${actor.id}`]);
+        // Tell the replaced phone directly so it stops sharing at once instead
+        // of on its next upload (it is subscribed to its own user room).
+        emitRealtime("work-session:ended", { reason: "DEVICE_SWITCH", attendanceSessionId: switchedSession.id, deviceId: switchedSession.deviceId ?? null }, [`user:${actor.id}`]);
       }
       await audit({ actorUserId: actor.id, action: "ATTENDANCE_CHECK_IN", entityType: "ATTENDANCE", entityId: attendanceId, detail: `Checked in with ${Math.round(geo.accuracy)}m reported accuracy.` });
       if (trackingId) await audit({ actorUserId: actor.id, action: "LOCATION_TRACKING_START", entityType: "TRACKING_SESSION", entityId: trackingId, detail: `Started policy-bounded field tracking at a ${LIVE_LOCATION_INTERVAL_SECONDS}-second base interval.` });
@@ -548,6 +556,7 @@ export async function POST(request: Request) {
       });
       if (result.trackingSessionId) await audit({ actorUserId: actor.id, action: "LOCATION_TRACKING_STOP", entityType: "TRACKING_SESSION", entityId: result.trackingSessionId, detail: "Stopped active-browser tracking during check-out." });
       emitRealtime("attendance:update", { employeeId: actor.id, action: "CHECK_OUT", attendance: result.attendance }, [`attendance:${actor.id}`]);
+      emitRealtime("work-session:ended", { reason: "CHECK_OUT", attendanceSessionId: result.attendance?.id ?? null, deviceId: null }, [`user:${actor.id}`]);
       if (result.geo) emitRealtime("location:update", { employeeId: actor.id, source: "ATTENDANCE_CHECKOUT", ...result.geo }, [`location:${actor.id}`]);
       return Response.json({ attendance: result.attendance });
     }

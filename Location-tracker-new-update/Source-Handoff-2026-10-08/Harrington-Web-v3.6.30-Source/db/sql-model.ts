@@ -267,6 +267,58 @@ export class SqlModel<T extends AnyRecord> {
     return result as T;
   }
   private async rows(filter: AnyRecord = {}, forUpdate = false): Promise<T[]> {
+    const { where, params } = this.whereFor(filter);
+    const sql = `SELECT record_key, data FROM \`${this.tableName}\`${where.length ? ` WHERE ${where.join(" AND ")}` : ""}${forUpdate ? " FOR UPDATE" : ""}`;
+    const [rows] = await activeConnection().execute<SqlRow[]>(sql, params);
+    return rows.map((row: SqlRow) => parseData(row) as T).filter((record: T) => matchesFilter(record, filter));
+  }
+
+  /**
+   * Exact paging in MySQL for the admin attendance list. Only used when MySQL
+   * evaluates the whole filter (employee, status, date), so LIMIT/OFFSET and
+   * COUNT match what the JavaScript filter would return. Returns null when the
+   * filter needs JavaScript evaluation; callers then use the generic path.
+   */
+  private attendancePushable(filter: AnyRecord): boolean {
+    if (this.modelName !== "AttendanceSession") return false;
+    const isText = (value: unknown) => typeof value === "string" && value.length > 0;
+    for (const [key, value] of Object.entries(filter)) {
+      if (key === "employeeId") {
+        if (isText(value)) continue;
+        if (value && typeof value === "object" && Object.keys(value).length === 1 && Array.isArray((value as AnyRecord).$in) && (value as AnyRecord).$in.every(isText)) continue;
+        return false;
+      }
+      if (key === "status") { if (isText(value)) continue; return false; }
+      if (key === "date") {
+        if (isText(value)) continue;
+        if (value && typeof value === "object" && Object.keys(value).every((op) => (op === "$gte" || op === "$lte") && isText((value as AnyRecord)[op]))) continue;
+        return false;
+      }
+      return false;
+    }
+    return true;
+  }
+  async countPushedAttendance(filter: AnyRecord): Promise<number | null> {
+    if (!this.attendancePushable(filter)) return null;
+    if (Array.isArray(filter.employeeId?.$in) && filter.employeeId.$in.length === 0) return 0;
+    const { where, params } = this.whereFor(filter);
+    const [rows] = await activeConnection().execute<SqlRow[]>(`SELECT COUNT(*) AS n FROM \`${this.tableName}\`${where.length ? ` WHERE ${where.join(" AND ")}` : ""}`, params);
+    return Number((rows[0] as unknown as { n: number })?.n ?? 0);
+  }
+  async pagePushedAttendanceByCheckIn(filter: AnyRecord, skip: number, limit: number): Promise<T[] | null> {
+    if (!this.attendancePushable(filter)) return null;
+    if (Array.isArray(filter.employeeId?.$in) && filter.employeeId.$in.length === 0) return [];
+    const { where, params } = this.whereFor(filter);
+    const safeLimit = Math.max(0, Math.min(1000, Math.floor(limit)));
+    const safeSkip = Math.max(0, Math.floor(skip));
+    const [rows] = await activeConnection().execute<SqlRow[]>(
+      `SELECT record_key, data FROM \`${this.tableName}\`${where.length ? ` WHERE ${where.join(" AND ")}` : ""} ORDER BY check_in_value DESC, record_key DESC LIMIT ${safeLimit} OFFSET ${safeSkip}`,
+      params,
+    );
+    return rows.map((row: SqlRow) => parseData(row) as T).filter((record: T) => matchesFilter(record, filter));
+  }
+
+  private whereFor(filter: AnyRecord): { where: string[]; params: any[] } {
     const where: string[] = [];
     const params: any[] = [];
 
@@ -333,9 +385,7 @@ export class SqlModel<T extends AnyRecord> {
       if (filter.occurredAt !== undefined) addScalar("occurred_at_value", filter.occurredAt);
     }
 
-    const sql = `SELECT record_key, data FROM \`${this.tableName}\`${where.length ? ` WHERE ${where.join(" AND ")}` : ""}${forUpdate ? " FOR UPDATE" : ""}`;
-    const [rows] = await activeConnection().execute<SqlRow[]>(sql, params);
-    return rows.map((row: SqlRow) => parseData(row) as T).filter((record: T) => matchesFilter(record, filter));
+    return { where, params };
   }
   find(filter: AnyRecord = {}, projection?: Projection): SqlQuery<T, Hydrated<T>[], T[]> {
     const query = new SqlQuery<T, Hydrated<T>[], T[]>(async () => this.rows(filter), false, this);

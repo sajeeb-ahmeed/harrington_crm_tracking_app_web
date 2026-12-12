@@ -20,6 +20,7 @@ import {
 } from "./policy";
 import { Queue } from "./queue";
 import { flush } from "./uploader";
+import { MotionDetector, selectPowerPlan, uploadDue, type BatteryState, type PowerPlan } from "./powerPlan";
 import { sendDeviceHealth } from "./health";
 import { syncPendingCheckout } from "./attendanceSync";
 import { subscribeNetworkRecovery } from "./networkRecovery";
@@ -52,6 +53,62 @@ let activeGeofenceIdentifier: string | null = null;
 let lastBackgroundPolicyCheckAt = 0;
 let lastHealthSentAt = 0;
 let lastResolvedPlace: { latitude: number; longitude: number; label: string | null; resolvedAt: number } | null = null;
+
+// Battery-aware sampling: see powerPlan.ts.
+const motion = new MotionDetector();
+let battery: BatteryState = { levelPercent: null, powerSaveMode: false };
+let lastBatteryCheckAt = 0;
+let currentPlan: PowerPlan = selectPowerPlan("MOVING", battery);
+let lastUploadAt = 0;
+const BATTERY_CHECK_MS = 2 * 60_000;
+
+function desiredPlan() {
+  return selectPowerPlan(motion.mode, battery);
+}
+
+
+async function refreshBatteryIfDue(force = false) {
+  if (!force && Date.now() - lastBatteryCheckAt < BATTERY_CHECK_MS) return;
+  lastBatteryCheckAt = Date.now();
+  const evidence = await getNativeReliabilityEvidence().catch(() => null);
+  if (!evidence) return;
+  battery = {
+    levelPercent: typeof evidence.batteryLevelPercent === "number" && evidence.batteryLevelPercent >= 0 ? evidence.batteryLevelPercent : null,
+    powerSaveMode: evidence.powerSaveMode === true,
+  };
+}
+
+function locationTaskOptions(): Location.LocationTaskOptions {
+  return {
+    // One fixed GPS request. It is never re-registered at runtime: changing a
+    // running request stalled Android's background delivery in testing.
+    accuracy: Location.Accuracy.High,
+    activityType: Location.ActivityType.Fitness,
+    timeInterval: ENV.LOCATION_SAMPLE_MS,
+    // Time-driven even when stationary: the server needs a heartbeat to show the
+    // employee as live, and a distance filter delays the first fix after
+    // connectivity or location services recover.
+    distanceInterval: 0,
+    deferredUpdatesDistance: 0,
+    deferredUpdatesInterval: ENV.LOCATION_SAMPLE_MS,
+    deferredUpdatesTimeout: ENV.LOCATION_SAMPLE_MS,
+    pausesUpdatesAutomatically: false,
+    showsBackgroundLocationIndicator: true,
+    foregroundService: {
+      notificationTitle: "Harrington Field · work session active",
+      notificationBody:
+        "Field activity is being recorded under your team's policy.",
+      notificationColor: "#12304A",
+      killServiceOnDestroy: false,
+    },
+  };
+}
+
+function uploadIfDue(trackingSessionId: string, force = false) {
+  if (!uploadDue({ now: Date.now(), lastUploadAt, plan: currentPlan, queued: Queue.count(trackingSessionId), force })) return;
+  lastUploadAt = Date.now();
+  void flushAndFollow(trackingSessionId);
+}
 
 const PLACE_LABEL_REFRESH_MS = 2 * 60_000;
 const PLACE_LABEL_MOVEMENT_METERS = 60;
@@ -111,6 +168,28 @@ async function capturedPositionWithPlace(
     ? pointDistanceMeters(resolved, point) <= PLACE_LABEL_MOVEMENT_METERS * 2
     : false;
   return { ...point, placeLabel: labelIsNearby ? resolved?.label ?? null : null };
+}
+
+// The location task must never wait for the network: Android delivers location
+// tasks one at a time, and a task that does not finish blocks every later point.
+// Place names are looked up alongside and attached to the following points.
+let placeLookup: Promise<void> | null = null;
+function cachedPlaceLabel(point: { latitude: number; longitude: number }) {
+  const resolved = lastResolvedPlace;
+  return resolved && pointDistanceMeters(resolved, point) <= PLACE_LABEL_MOVEMENT_METERS * 2 ? resolved.label : null;
+}
+function refreshPlaceLabelInBackground(point: { latitude: number; longitude: number }) {
+  if (placeLookup) return;
+  const moved = lastResolvedPlace ? pointDistanceMeters(lastResolvedPlace, point) : Number.POSITIVE_INFINITY;
+  const expired = !lastResolvedPlace || Date.now() - lastResolvedPlace.resolvedAt >= PLACE_LABEL_REFRESH_MS;
+  if (moved < PLACE_LABEL_MOVEMENT_METERS && !expired) return;
+  placeLookup = reverseGeocodePlaceLabel(point.latitude, point.longitude)
+    .then((label) => {
+      lastResolvedPlace = { latitude: point.latitude, longitude: point.longitude, label, resolvedAt: Date.now() };
+      if (label) useAppStore.getState().set({ currentPlace: label });
+    })
+    .catch(() => undefined)
+    .finally(() => { placeLookup = null; });
 }
 
 function setQueueCount() {
@@ -252,7 +331,8 @@ function scheduleUpload(trackingSessionId: string) {
 function startFlushTimer(trackingSessionId: string) {
   if (flushTimer) clearInterval(flushTimer);
   flushTimer = setInterval(() => {
-    void flushAndFollow(trackingSessionId);
+    void refreshBatteryIfDue().then(() => { currentPlan = desiredPlan(); }).catch(() => undefined);
+    uploadIfDue(trackingSessionId);
     if (Date.now() - lastHealthSentAt >= ENV.HEALTH_REPORT_MS) {
       lastHealthSentAt = Date.now();
       void sendDeviceHealth(trackingSessionId).catch(() => undefined);
@@ -378,15 +458,14 @@ async function startLocationUpdates() {
   // Checked-in work sessions use a fixed five-second capture target. The
   // server policy value remains available for compatibility, but an older
   // stored 15/30-second setting must not slow an already deployed client.
-  const intervalMs = ENV.LOCATION_SAMPLE_MS;
-  const fingerprint = `${intervalMs}:time-driven-v2`;
+  const fingerprint = `${ENV.LOCATION_SAMPLE_MS}:time-driven-v3`;
   const started = await Location.hasStartedLocationUpdatesAsync(LOCATION_TASK_NAME);
   if (started && fingerprint === locationFingerprint) return;
-  if (started && !locationFingerprint && AppState.currentState !== "active") {
-    // A fresh JavaScript process woken in the background (headless wake, OTA
-    // reload) does not remember the fingerprint. Restarting from the
-    // background stops the running service and Android 12+ then refuses to
-    // start a new foreground service. Adopt the running task instead.
+  if (started && AppState.currentState !== "active") {
+    // Never stop the service from the background: Android 12+ refuses to start
+    // a new foreground service there, which left employees checked in with no
+    // location. A fresh headless JS process does not remember the fingerprint;
+    // adopt the running task.
     locationFingerprint = fingerprint;
     return;
   }
@@ -396,29 +475,7 @@ async function startLocationUpdates() {
   // continuous location (only occasional one-shot fixes).
   if (started) await Location.stopLocationUpdatesAsync(LOCATION_TASK_NAME);
 
-  await Location.startLocationUpdatesAsync(LOCATION_TASK_NAME, {
-    accuracy: Location.Accuracy.BestForNavigation,
-    activityType: Location.ActivityType.Fitness,
-    timeInterval: intervalMs,
-    // Sampling must remain time-driven even when an employee stays with a
-    // client. Route persistence is movement-filtered by the server, but using
-    // the movement threshold here prevents Android from delivering stationary
-    // heartbeats and can also delay the first callback after connectivity or
-    // location services recover.
-    distanceInterval: 0,
-    deferredUpdatesDistance: 0,
-    deferredUpdatesInterval: intervalMs,
-    deferredUpdatesTimeout: intervalMs,
-    pausesUpdatesAutomatically: false,
-    showsBackgroundLocationIndicator: true,
-    foregroundService: {
-      notificationTitle: "Harrington Field · work session active",
-      notificationBody:
-        "Field activity is being recorded under your team's policy.",
-      notificationColor: "#12304A",
-      killServiceOnDestroy: false,
-    },
-  });
+  await Location.startLocationUpdatesAsync(LOCATION_TASK_NAME, locationTaskOptions());
   locationFingerprint = fingerprint;
 }
 
@@ -744,6 +801,10 @@ export async function reconcileTracking() {
 
 export async function activateTrackingAfterCheckIn(session: TrackingSession) {
   await initialize();
+  motion.reset();
+  await refreshBatteryIfDue(true);
+  currentPlan = selectPowerPlan("MOVING", battery);
+  lastUploadAt = 0;
   Queue.setRuntime({ trackingSessionId: session.id, policyTracking: true });
   useAppStore.getState().set({
     trackingSession: session,
@@ -878,16 +939,25 @@ async function handleLocationTask(locations: Location.LocationObject[]) {
   const validLocations = locations.filter((location) => (
     Number.isFinite(location.coords.latitude) && Number.isFinite(location.coords.longitude)
   ));
+  let motionChanged = false;
+  for (const location of validLocations) {
+    if (motion.observe({
+      latitude: location.coords.latitude,
+      longitude: location.coords.longitude,
+      accuracy: location.coords.accuracy ?? 1_000,
+      speed: location.coords.speed ?? null,
+      timestamp: location.timestamp,
+    })) motionChanged = true;
+  }
+  // Pure computation only: no native call may run inside the location task.
+  currentPlan = desiredPlan();
   for (let index = 0; index < validLocations.length; index += 1) {
     const location = validLocations[index];
     if (!location) continue;
-    const point = index === validLocations.length - 1
-      ? await capturedPositionWithPlace(location)
-      : capturedPosition(location);
+    const base = capturedPosition(location);
+    const point = { ...base, placeLabel: cachedPlaceLabel(base) };
     Queue.enqueue(runtime.trackingSessionId, point);
-    if (index === validLocations.length - 1 && point.placeLabel) {
-      useAppStore.getState().set({ currentPlace: point.placeLabel });
-    }
+    if (index === validLocations.length - 1) refreshPlaceLabelInBackground(base);
   }
 
   const latest = validLocations.at(-1);
@@ -901,10 +971,12 @@ async function handleLocationTask(locations: Location.LocationObject[]) {
     useAppStore.getState().set({ currentZone: currentZone?.name ?? null });
   }
   setQueueCount();
-  // Upload in the background. Awaiting the network here held the OS location
-  // task open for up to several minutes on a slow connection, and Android does
-  // not deliver the next location until the previous task has finished.
-  void flush(runtime.trackingSessionId).catch(() => undefined);
+  // Upload in the background, at the plan's pace (each request wakes the mobile
+  // radio). Awaiting the network here held the OS location task open for up to
+  // several minutes on a slow connection, and Android does not deliver the next
+  // location until the previous task has finished. A change of motion uploads
+  // at once so the admin sees the employee start or stop moving promptly.
+  uploadIfDue(runtime.trackingSessionId, motionChanged);
 }
 
 if (!TaskManager.isTaskDefined(LOCATION_TASK_NAME)) {

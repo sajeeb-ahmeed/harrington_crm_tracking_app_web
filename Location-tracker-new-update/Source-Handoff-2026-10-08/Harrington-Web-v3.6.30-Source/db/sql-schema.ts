@@ -78,10 +78,15 @@ async function ensureAttendanceIndexMigration(): Promise<void> {
       ["employee_id", "VARCHAR(191) GENERATED ALWAYS AS (LEFT(JSON_UNQUOTE(JSON_EXTRACT(data, '$.employeeId')), 191)) STORED"],
       ["status_value", "VARCHAR(20) GENERATED ALWAYS AS (LEFT(JSON_UNQUOTE(JSON_EXTRACT(data, '$.status')), 20)) STORED"],
       ["date_value", "VARCHAR(10) GENERATED ALWAYS AS (LEFT(JSON_UNQUOTE(JSON_EXTRACT(data, '$.date')), 10)) STORED"],
+      // ISO-8601 text sorts chronologically; lets the admin attendance list sort
+      // and page in MySQL instead of loading every matching session into Node.
+      ["check_in_value", "VARCHAR(32) GENERATED ALWAYS AS (LEFT(JSON_UNQUOTE(JSON_EXTRACT(data, '$.checkInTime')), 32)) STORED"],
     ], [
       ["idx_attendance_employee_date", "(employee_id, date_value)"],
       ["idx_attendance_status", "(status_value)"],
       ["idx_attendance_date", "(date_value)"],
+      ["idx_attendance_checkin", "(check_in_value)"],
+      ["idx_attendance_employee_checkin", "(employee_id, check_in_value)"],
     ]],
     ["crm_tracking_sessions", [
       ["employee_id", "VARCHAR(191) GENERATED ALWAYS AS (LEFT(JSON_UNQUOTE(JSON_EXTRACT(data, '$.employeeId')), 191)) STORED"],

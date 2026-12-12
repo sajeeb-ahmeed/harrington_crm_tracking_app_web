@@ -46,6 +46,8 @@ import type {
   CallSnapshot,
 } from "./types";
 import { isIncomingCallNotification } from "../notifications/service";
+import { DevicePreferences } from "../auth/session";
+import { reconcileTracking } from "../tracking/service";
 import {
   finishNativeCall,
   markNativeCallActive,
@@ -408,6 +410,16 @@ export function CallProvider({ children }: PropsWithChildren) {
     void Notifications.getLastNotificationResponseAsync().then((response) => {
       if (response) onNotificationResponse(response);
     }).catch(() => undefined);
+    // The server announces when this employee's work session ended elsewhere
+    // (checked in on another phone, or checked out on the web). Reconcile now
+    // so a replaced phone stops sharing location immediately.
+    const onWorkSessionEnded = (payload: { deviceId?: string | null } | undefined) => {
+      void DevicePreferences.getDeviceId().then((deviceId) => {
+        if (payload?.deviceId && payload.deviceId !== deviceId) return;
+        return reconcileTracking();
+      }).catch(() => undefined);
+    };
+    socket.on("work-session:ended", onWorkSessionEnded);
     socket.on("call:incoming", onIncoming);
     socket.on("call:signal", onSignal);
     socket.on("call:participant-joined", onJoined);
@@ -416,6 +428,7 @@ export function CallProvider({ children }: PropsWithChildren) {
     socket.on("connect", resume);
     if (socket.connected) void resume();
     return () => {
+      socket.off("work-session:ended", onWorkSessionEnded);
       socket.off("call:incoming", onIncoming);
       socket.off("call:signal", onSignal);
       socket.off("call:participant-joined", onJoined);

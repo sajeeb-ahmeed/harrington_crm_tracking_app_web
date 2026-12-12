@@ -21,6 +21,7 @@ import { DevicePreferences } from "../auth/session";
 import { AuthenticatedImage } from "../components/AuthenticatedImage";
 import { FieldBottomNav } from "../components/FieldBottomNav";
 import { SyncStatus } from "../components/SyncStatus";
+import { TrackingReliabilityCard } from "../components/TrackingReliabilityCard";
 import type { RootStackParamList } from "../navigation";
 import { useAppStore } from "../state/store";
 import { serverClockOffsetMs, serverNow } from "../api/clock";
@@ -473,6 +474,7 @@ export function HomeScreen() {
             {state.attendanceRecoveryRequired ? <View style={styles.notice}><Text style={styles.noticeText}>You are checked in on another phone. Check in here to continue on this phone — the other phone will be checked out automatically.</Text></View> : null}
             {message && message !== displayTrackingError ? <View style={styles.notice}><Text style={styles.noticeText}>{message}</Text></View> : null}
             <SyncStatus compact />
+            <TrackingReliabilityCard visible={checkedIn} />
 
             {requiresAccessReview ? (
               <Pressable accessibilityRole="button" onPress={() => void fixLocationAccess()} style={styles.accessButton}>

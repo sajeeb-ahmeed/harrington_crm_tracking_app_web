@@ -321,7 +321,7 @@ const programs = {
       check("tokens: session still renews after parallel refresh", next.status === 200, `${next.status} ${next.json?.error || ""}`);
       if (next.status === 200) { user.token = next.json.accessToken; user.refresh = next.json.refreshToken; }
     }
-    if (!winner || !user.token) Object.assign(user, await login(user.n));
+    if (!winner || !user.token) Object.assign(user, { ...(await login(user.n)), devices: user.devices });
     // Sign out while checked in, sign in again, check out.
     const device = user.devices[0];
     const ci = await checkIn(user, device);

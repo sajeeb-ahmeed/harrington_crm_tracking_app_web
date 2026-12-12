@@ -1,6 +1,6 @@
 {
   "name": "harrington-field",
-  "version": "1.5.0",
+  "version": "1.5.1",
   "private": true,
   "expo": {
     "autolinking": {
@@ -36,8 +36,8 @@
     "android": "expo run:android",
     "ios": "expo run:ios",
     "assets": "node scripts/generate-assets.mjs",
-    "postinstall": "node scripts/patch-expo-location-android.mjs && node scripts/patch-react-native-callkeep-android.mjs",
-    "verify:native-patch": "node scripts/patch-expo-location-android.mjs --check && node scripts/patch-react-native-callkeep-android.mjs --check",
+    "postinstall": "node scripts/patch-expo-location-android.mjs && node scripts/patch-expo-location-inplace.mjs && node scripts/patch-react-native-callkeep-android.mjs",
+    "verify:native-patch": "node scripts/patch-expo-location-android.mjs --check && node scripts/patch-expo-location-inplace.mjs --check && node scripts/patch-react-native-callkeep-android.mjs --check",
     "prebuild": "expo prebuild",
     "typecheck": "tsc --noEmit",
     "validate:preview": "node --env-file-if-exists=.env scripts/validate-build-env.mjs preview android",

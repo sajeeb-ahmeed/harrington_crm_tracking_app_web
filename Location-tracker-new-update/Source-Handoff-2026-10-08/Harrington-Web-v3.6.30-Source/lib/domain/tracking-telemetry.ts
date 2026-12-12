@@ -54,10 +54,13 @@ export function assessDeviceSync(input: {
   if (input.locationServicesEnabled === false) return { state: "ATTENTION" as const, reason: "Android location services are disabled", ageSeconds };
   if (input.backgroundRestricted === true || input.batteryOptimizationExempt === false) return { state: "ATTENTION" as const, reason: "Android background execution is restricted", ageSeconds };
   if (input.serviceRunning === false) return { state: "ATTENTION" as const, reason: "Work-session service is not running", ageSeconds };
-  // Phones upload in 15-second batches (sampling stays at 5 s). The old 20 s /
-  // 60 s limits made healthy phones flicker between "delayed" and "offline".
+  // Phones sample every 10-30 s (GPS while moving, Wi-Fi/cell while still) and
+  // upload every 20-30 s, so the newest position is at most ~35 s old. The old
+  // 20 s / 60 s limits made healthy phones flicker between "delayed" and "offline".
   if (ageSeconds > 120) return { state: "OFFLINE" as const, reason: "No device-health signal for more than 2 minutes", ageSeconds };
   if (ageSeconds > 45) return { state: "DELAYED" as const, reason: "Device-health signal is delayed", ageSeconds };
-  if (input.recoveryPending || (input.queueDepth ?? 0) > 0) return { state: "RECOVERING" as const, reason: `${Math.max(0, input.queueDepth ?? 0)} queued update(s) are reconciling`, ageSeconds };
+  // Phones hold a few points between uploads by design (battery-aware upload
+  // pacing). Only a real backlog, i.e. an offline period, counts as recovering.
+  if (input.recoveryPending || (input.queueDepth ?? 0) > 6) return { state: "RECOVERING" as const, reason: `${Math.max(0, input.queueDepth ?? 0)} queued update(s) are reconciling`, ageSeconds };
   return { state: "LIVE" as const, reason: "Device health and position delivery are current", ageSeconds };
 }

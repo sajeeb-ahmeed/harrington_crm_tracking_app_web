@@ -208,15 +208,15 @@ await check("mobile-data and Wi-Fi transitions retry attendance safely", async (
 });
 
 
-await check("v1.5.0 identifies itself consistently and sends release metadata", async () => {
+await check("v1.5.1 identifies itself consistently and sends release metadata", async () => {
   const [env, config, client, auth, consent] = await Promise.all([
     read("src/config/env.ts"), read("app.config.js"), read("src/api/client.ts"), read("src/api/auth.ts"), read("src/screens/ConsentScreen.tsx"),
   ]);
-  assert.match(env, /APP_VERSION:\s*"1\.5\.0"/);
-  assert.match(env, /BUILD_NUMBER:\s*Number\.parseInt\(Application\.nativeBuildVersion \?\? "", 10\) \|\| 24/);
-  assert.match(config, /version:\s*"1\.5\.0"/);
-  assert.match(config, /versionCode:\s*24/);
-  assert.match(config, /buildNumber:\s*"24"/);
+  assert.match(env, /APP_VERSION:\s*"1\.5\.1"/);
+  assert.match(env, /BUILD_NUMBER:\s*Number\.parseInt\(Application\.nativeBuildVersion \?\? "", 10\) \|\| 25/);
+  assert.match(config, /version:\s*"1\.5\.1"/);
+  assert.match(config, /versionCode:\s*25/);
+  assert.match(config, /buildNumber:\s*"25"/);
   assert.match(client, /X-Harrington-App-Version/);
   assert.match(client, /X-Harrington-Build-Number/);
   assert.match(auth, /X-Harrington-App-Version/);
@@ -418,12 +418,12 @@ await check("native build numbers are deterministic and match the API release me
   ]);
   assert.match(eas, /"appVersionSource": "local"/);
   assert.doesNotMatch(eas, /"autoIncrement": true/);
-  assert.match(env, /BUILD_NUMBER:\s*Number\.parseInt\(Application\.nativeBuildVersion \?\? "", 10\) \|\| 24/);
-  assert.match(config, /versionCode:\s*24/);
-  assert.match(config, /buildNumber:\s*"24"/);
+  assert.match(env, /BUILD_NUMBER:\s*Number\.parseInt\(Application\.nativeBuildVersion \?\? "", 10\) \|\| 25/);
+  assert.match(config, /versionCode:\s*25/);
+  assert.match(config, /buildNumber:\s*"25"/);
   assert.match(config, /bundleIdentifier:\s*"com\.harrington\.field"/);
-  assert.match(androidGradle, /versionCode 24/);
-  assert.match(androidGradle, /versionName "1\.5\.0"/);
+  assert.match(androidGradle, /versionCode 25/);
+  assert.match(androidGradle, /versionName "1\.5\.1"/);
 });
 
 await check("Expo SDK 57 dependencies use the tested compatibility matrix", async () => {
@@ -625,18 +625,38 @@ await check("Enhanced chat supports search replies forwarding voice receipts and
   assert.match(types, /"PENDING" \| "DELIVERED" \| "READ"/);
 });
 
-await check("checked-in location capture and upload target five-second freshness", async () => {
-  const [env, service, policy] = await Promise.all([read("src/config/env.ts"), read("src/tracking/service.ts"), read("src/tracking/policy.ts")]);
-  assert.match(env, /LOCATION_SAMPLE_MS: 5_000/);
-  assert.match(env, /UPLOAD_DEBOUNCE_MS: 15_000/);
+await check("checked-in tracking is battery-aware and stays under the admin's 45 s freshness limit", async () => {
+  const [env, service, policy, plan] = await Promise.all([read("src/config/env.ts"), read("src/tracking/service.ts"), read("src/tracking/policy.ts"), read("src/tracking/powerPlan.ts")]);
   assert.match(env, /POLICY_RECHECK_MS: 60_000/);
-  assert.match(env, /HEALTH_REPORT_MS: 30_000/);
+  assert.match(env, /HEALTH_REPORT_MS: 60_000/);
   assert.match(service, /ENV\.HEALTH_REPORT_MS/);
-  assert.match(service, /timeInterval: intervalMs/);
+  // One fixed GPS request every 10 s; it is never re-registered at runtime
+  // (that stalled Android background delivery). Only the upload pace adapts.
+  assert.match(env, /LOCATION_SAMPLE_MS: 10_000/);
+  assert.match(plan, /SAMPLE_MS: 10_000/);
+  assert.match(plan, /MOVING_UPLOAD_MS: 20_000/);
+  assert.match(plan, /SLOW_UPLOAD_MS: 30_000/);
+  assert.match(service, /timeInterval: ENV\.LOCATION_SAMPLE_MS/);
+  assert.match(service, /accuracy: Location\.Accuracy\.High,/);
+  assert.doesNotMatch(plan, /priority: "BALANCED"/);
+  assert.doesNotMatch(service, /async function applyPlan/);
+  const task = service.slice(service.indexOf("async function handleLocationTask"), service.indexOf("if (!TaskManager.isTaskDefined(LOCATION_TASK_NAME))"));
+  assert.doesNotMatch(task, /startLocationUpdatesAsync|stopLocationUpdatesAsync|getNativeReliabilityEvidence|refreshBatteryIfDue/);
   assert.match(service, /distanceInterval: 0/);
   assert.match(service, /pausesUpdatesAutomatically: false/);
+  // Uploads are paced, not sent after every fix.
+  assert.match(service, /uploadIfDue\(runtime\.trackingSessionId, motionChanged\)/);
   assert.match(policy, /shouldTrack: true/);
   assert.match(policy, /Active checked-in work session/);
+});
+
+await check("the location task never waits (a stuck task blocks every later point)", async () => {
+  const service = await read("src/tracking/service.ts");
+  const start = service.indexOf("async function handleLocationTask");
+  const end = service.indexOf("if (!TaskManager.isTaskDefined(LOCATION_TASK_NAME))", start);
+  assert.ok(start > 0 && end > start);
+  assert.doesNotMatch(service.slice(start, end), /await/);
+  assert.match(service, /refreshPlaceLabelInBackground\(base\)/);
 });
 
 await check("tracking telemetry is session-scoped and cannot inherit a prior visit's last point", async () => {

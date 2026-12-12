@@ -20,7 +20,8 @@ test("device health distinguishes live, recovery, restriction, delay, and offlin
   const now = new Date("2026-08-31T10:00:00.000Z");
   const ready = { checkedIn: true, now, foregroundPermission: true, backgroundPermission: true, locationServicesEnabled: true, serviceRunning: true, batteryOptimizationExempt: true, backgroundRestricted: false };
   assert.equal(assessDeviceSync({ ...ready, lastHealthAt: "2026-08-31T09:59:55.000Z", lastCapturedAt: "2026-08-31T09:59:56.000Z", queueDepth: 0 }).state, "LIVE");
-  assert.equal(assessDeviceSync({ ...ready, lastHealthAt: "2026-08-31T09:59:55.000Z", queueDepth: 4 }).state, "RECOVERING");
+  assert.equal(assessDeviceSync({ ...ready, lastHealthAt: "2026-08-31T09:59:55.000Z", queueDepth: 4 }).state, "LIVE");
+  assert.equal(assessDeviceSync({ ...ready, lastHealthAt: "2026-08-31T09:59:55.000Z", queueDepth: 12 }).state, "RECOVERING");
   assert.equal(assessDeviceSync({ ...ready, backgroundRestricted: true, lastHealthAt: now }).state, "ATTENTION");
   // Phones upload in 15-second batches: 30 s is still live, >45 s delayed, >2 min offline.
   assert.equal(assessDeviceSync({ ...ready, lastHealthAt: "2026-08-31T09:59:30.000Z" }).state, "LIVE");

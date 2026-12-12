@@ -81,7 +81,18 @@ const BATTERY_PROMPT_INTERVAL_MS = 12 * 60 * 60_000;
  *
  * Resolves to whether the exemption is now active.
  */
-export async function requestBatteryReliability(options: { prompt?: boolean } = {}): Promise<boolean> {
+/** Opens this app's Android settings page (battery, autostart, permissions). */
+export async function openAppSettings(): Promise<boolean> {
+  if (Platform.OS !== "android") return false;
+  try {
+    await module()?.openApplicationSettings?.();
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export async function requestBatteryReliability(options: { prompt?: boolean; force?: boolean } = {}): Promise<boolean> {
   if (Platform.OS !== "android") return true;
   const reliabilityModule = module();
   if (!reliabilityModule?.getReliabilityStatus) return true;
@@ -90,7 +101,7 @@ export async function requestBatteryReliability(options: { prompt?: boolean } = 
   if (status.batteryOptimizationExempt && !status.backgroundRestricted) return true;
   if (options.prompt === false) return false;
   // Do not re-open the system screen on every check-in.
-  if (Date.now() - batteryPromptShownAt < BATTERY_PROMPT_INTERVAL_MS) return false;
+  if (!options.force && Date.now() - batteryPromptShownAt < BATTERY_PROMPT_INTERVAL_MS) return false;
   batteryPromptShownAt = Date.now();
 
   let leftApplication = false;
