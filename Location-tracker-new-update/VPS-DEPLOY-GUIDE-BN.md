@@ -34,7 +34,7 @@
 - `Harrington-Mobile-v1.5.0-build24-Source.zip` — শুধু ভবিষ্যতে অ্যাপ আবার বিল্ড করতে
 
 **তৈরি অ্যাপ (APK) — কর্মীদের জন্য:**
-`https://expo.dev/artifacts/eas/Cil9vBzCJt-Q7EJYWnY5O4XqfuNoRqScnWDOzm7TEDY.apk`
+`https://expo.dev/artifacts/eas/XWSSdybSaCAabcz0fN1oTQ-bQlXkjK_5pPg4VBXBpZ4.apk`
 
 ---
 
@@ -103,9 +103,9 @@ nano /opt/harrington/shared/.env.local
 ```
 ALLOWED_ORIGINS=https://marketing.harrington.international
 TRUST_PROXY_HOPS=1
-MINIMUM_FIELD_APP_BUILD=24
+MINIMUM_FIELD_APP_BUILD=25
 MOBILE_UPDATE_ENFORCEMENT=REQUIRE_UPDATE
-MOBILE_ANDROID_APK_URL=https://expo.dev/artifacts/eas/Cil9vBzCJt-Q7EJYWnY5O4XqfuNoRqScnWDOzm7TEDY.apk
+MOBILE_ANDROID_APK_URL=https://expo.dev/artifacts/eas/XWSSdybSaCAabcz0fN1oTQ-bQlXkjK_5pPg4VBXBpZ4.apk
 ```
 লাগলে বসান: `NEXT_PUBLIC_GOOGLE_MAPS_API_KEY=` (ম্যাপ), কলের TURN সেটিংস। **`DB_PASSWORD` আর `SESSION_SECRET` বদলাবেন না** — setup নিজে বানিয়েছে।
 সেভ: `Ctrl+O`, Enter, `Ctrl+X`।
@@ -159,7 +159,7 @@ cd /opt/harrington/current && node deploy/vps/preflight.mjs marketing.harrington
 
 ### ৭.২ হাতে-কলমে
 1. ব্রাউজারে `https://marketing.harrington.international` → অ্যাডমিন লগইন → **Location** পেজ খুলুন।
-2. একটা ফোনে পুরনো অ্যাপ মুছে নতুন APK ইনস্টল ([লিংক](https://expo.dev/artifacts/eas/Cil9vBzCJt-Q7EJYWnY5O4XqfuNoRqScnWDOzm7TEDY.apk)) → লগইন → Agree → লোকেশন অনুমতি।
+2. একটা ফোনে পুরনো অ্যাপ মুছে নতুন APK ইনস্টল ([লিংক](https://expo.dev/artifacts/eas/XWSSdybSaCAabcz0fN1oTQ-bQlXkjK_5pPg4VBXBpZ4.apk)) → লগইন → Agree → লোকেশন অনুমতি।
 3. **মোবাইল ডাটায়** Check in → একটু হাঁটুন → অ্যাডমিনের ম্যাপে নড়াচড়া দেখুন (১০–২০ সেকেন্ডের মধ্যে)।
 4. **Wi-Fi**-তে Check out → আবার Check in → **হটস্পটে** Check out।
 5. পুরনো অ্যাপ (যদি কারো ফোনে থাকে) খুললে "নতুন অ্যাপ ইনস্টল করুন" বার্তা দেখাবে — এটাই ঠিক।
@@ -167,7 +167,7 @@ cd /opt/harrington/current && node deploy/vps/preflight.mjs marketing.harrington
 ---
 
 ## ৮. কর্মীদের জানাতে
-> পুরনো Harrington Field অ্যাপ আনইনস্টল করুন। এই লিংক থেকে নতুন অ্যাপ নামিয়ে ইনস্টল করুন: https://expo.dev/artifacts/eas/Cil9vBzCJt-Q7EJYWnY5O4XqfuNoRqScnWDOzm7TEDY.apk
+> পুরনো Harrington Field অ্যাপ আনইনস্টল করুন। এই লিংক থেকে নতুন অ্যাপ নামিয়ে ইনস্টল করুন: https://expo.dev/artifacts/eas/XWSSdybSaCAabcz0fN1oTQ-bQlXkjK_5pPg4VBXBpZ4.apk
 > ইনস্টলের সময় ফোন "Install unknown apps" অনুমতি চাইলে Allow দিন। তারপর নিজের ইমেইল/পাসওয়ার্ডে লগইন করে Agree চাপুন ও লোকেশন অনুমতি দিন।
 
 ---
