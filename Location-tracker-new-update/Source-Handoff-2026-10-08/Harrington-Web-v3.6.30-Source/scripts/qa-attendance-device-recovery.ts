@@ -110,8 +110,8 @@ try {
       Authorization: `Bearer ${token}`,
       "Content-Type": "application/json",
       "X-Client-Platform": "native",
-      "X-Harrington-App-Version": "1.3.0",
-      "X-Harrington-Build-Number": "15",
+      "X-Harrington-App-Version": "1.5.1",
+      "X-Harrington-Build-Number": "25",
     },
     body: JSON.stringify({
       action: "CHECK_IN",
@@ -123,27 +123,32 @@ try {
   const body = await response.json() as { attendance?: { id?: string; deviceId?: string }; tracking?: { id?: string }; resumed?: boolean; transferred?: boolean; error?: string };
   if (!response.ok) throw new Error(`Recovery request failed (${response.status}): ${body.error || "unknown error"}`);
 
-  const [storedAttendance, openCount, storedTracking, resumePoint] = await Promise.all([
+  // One phone at a time: checking in on a new phone closes the old phone's
+  // session (closureType DEVICE_SWITCH) and opens a new one on the new phone.
+  const [oldAttendance, openSessions, oldTracking] = await Promise.all([
     AttendanceSession.findOne({ id: attendanceId }).lean(),
-    AttendanceSession.countDocuments({ employeeId, status: "OPEN" }),
+    AttendanceSession.find({ employeeId, status: "OPEN" }).lean(),
     TrackingSession.findOne({ id: trackingId }).lean(),
-    LocationLog.findOne({ employeeId, attendanceSessionId: attendanceId, source: "MANUAL_PING" }).lean(),
   ]);
-  if (!body.resumed || !body.transferred) throw new Error("The API did not report an existing-session device transfer.");
-  if (body.attendance?.id !== attendanceId || body.tracking?.id !== trackingId) throw new Error("Recovery created or selected a different work session.");
-  if (openCount !== 1 || storedAttendance?.deviceId !== newDeviceId) throw new Error("The open attendance session was not atomically transferred to the new device.");
-  if (storedTracking?.status !== "ACTIVE" || !resumePoint) throw new Error("Tracking did not remain active with a current recovery checkpoint.");
+  const opened = openSessions[0];
+  const newTracking = opened?.trackingSessionId ? await TrackingSession.findOne({ id: opened.trackingSessionId }).lean() : null;
+  if (oldAttendance?.status !== "CLOSED" || oldAttendance?.closureType !== "DEVICE_SWITCH") throw new Error(`Old phone's session was not closed as DEVICE_SWITCH (status ${oldAttendance?.status}, closure ${oldAttendance?.closureType}).`);
+  if (oldTracking?.status === "ACTIVE") throw new Error("Old phone's tracking session is still ACTIVE.");
+  if (openSessions.length !== 1) throw new Error(`Expected exactly one open session, found ${openSessions.length}.`);
+  if (opened.deviceId !== newDeviceId || opened.id === attendanceId) throw new Error("The open session is not a new session on the new phone.");
+  if (body.attendance?.id !== opened.id) throw new Error("The API response does not describe the new open session.");
+  if (newTracking?.status !== "ACTIVE") throw new Error("The new phone's tracking session is not ACTIVE.");
 
   console.log(JSON.stringify({
     ok: true,
     suite: "attendance-device-recovery",
     database: health.database,
     checks: {
-      sameAttendanceSession: "PASS",
-      noDuplicateOpenSession: "PASS",
-      registeredDeviceTransferred: "PASS",
-      trackingSessionPreserved: "PASS",
-      currentCheckpointCaptured: "PASS",
+      oldSessionClosedAsDeviceSwitch: "PASS",
+      oldTrackingStopped: "PASS",
+      exactlyOneOpenSession: "PASS",
+      newSessionOnNewPhone: "PASS",
+      newTrackingActive: "PASS",
     },
   }, null, 2));
 } finally {

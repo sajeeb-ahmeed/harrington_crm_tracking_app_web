@@ -6,8 +6,8 @@ const response = await fetch(`${baseUrl}/api/local-login`, {
     "Content-Type": "application/json",
     Cookie: "harrington_session=qa-intentionally-stale-native-cookie",
     "X-Client-Platform": "native",
-    "X-Harrington-App-Version": "1.3.0",
-    "X-Harrington-Build-Number": "15",
+    "X-Harrington-App-Version": "1.5.1",
+    "X-Harrington-Build-Number": "25",
   },
   body: JSON.stringify({
     email: "native-origin-qa@invalid.example",
