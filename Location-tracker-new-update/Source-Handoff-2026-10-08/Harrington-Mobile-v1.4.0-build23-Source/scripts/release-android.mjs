@@ -67,8 +67,11 @@ if (!newer(version, before.policy.currentAppVersion)) {
 }
 
 step("Checking the source");
-const audit = JSON.parse(run(process.execPath, ["scripts/production-source-audit.mjs"]));
-if (audit.result !== "PASS") fail("the source audit does not pass.");
+try {
+  run(process.execPath, ["scripts/production-source-audit.mjs"]);
+} catch (error) {
+  fail(`the source audit does not pass.\n${String(error.stdout ?? "").slice(-1_500)}`);
+}
 
 let buildId = option("--build");
 if (!buildId) {
