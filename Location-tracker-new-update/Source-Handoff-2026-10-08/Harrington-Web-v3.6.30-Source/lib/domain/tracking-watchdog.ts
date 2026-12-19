@@ -135,7 +135,7 @@ export async function inspectCheckedInTracking(now = new Date()): Promise<number
       : "no registered device state";
     const adminRecipients = administratorIds.filter((id) => id !== attendance.employeeId);
 
-    await openOrRefreshTrackingIncident({
+    const incident = await openOrRefreshTrackingIncident({
       episodeKey: incidentId,
       employeeId: attendance.employeeId,
       deviceId,
@@ -165,10 +165,13 @@ export async function inspectCheckedInTracking(now = new Date()): Promise<number
         cause: "REMOTE_DEVICE_UNREACHABLE_CAUSE_UNCONFIRMED",
       },
     });
-    if (await Notification.exists({
+    // One alert and one audit row per interruption. With no administrator to
+    // notify there is never a notification to find, and every check
+    // wrote the same audit row again: 2,072 rows in one day.
+    if (!incident.created && (!adminRecipients.length || await Notification.exists({
       entityType: "TRACKING_SYNC_INTERRUPTION_ADMIN",
       entityId: incidentId,
-    })) continue;
+    }))) continue;
 
     const existingEmployeeNotice = await Notification.exists({
       userId: attendance.employeeId,

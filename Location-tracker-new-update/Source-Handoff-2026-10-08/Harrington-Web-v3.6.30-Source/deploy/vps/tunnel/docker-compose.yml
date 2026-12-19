@@ -1,0 +1,13 @@
+name: harrington-tunnel
+services:
+  tunnel:
+    container_name: harrington-tunnel
+    image: cloudflare/cloudflared:2026.12.2
+    restart: unless-stopped
+    command: tunnel --no-autoupdate run
+    networks: [coolify]
+    volumes:
+      - ./:/home/nonroot/.cloudflared:ro
+networks:
+  coolify:
+    external: true

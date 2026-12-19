@@ -13,6 +13,8 @@ import { useAppStore } from "./src/state/store";
 import { fontAssets, fonts } from "./src/theme/typography";
 import { OfflineQueue } from "./src/sync/offlineQueue";
 import { startAppMutationMonitor, stopAppMutationMonitor } from "./src/sync/service";
+import { AppUpdateCard } from "./src/components/AppUpdateCard";
+import { syncAppUpdate, updateOffer } from "./src/updates/appUpdate";
 import { applyAvailableUpdate } from "./src/updates/automaticUpdates";
 import { checkMobileReleasePolicy, type MobileReleaseDecision } from "./src/updates/releasePolicy";
 import { configureNotificationInfrastructure, configureNotificationPresentation, registerPushNotifications } from "./src/notifications/service";
@@ -50,7 +52,10 @@ export default function App() {
 
   useEffect(() => {
     void applyAvailableUpdate({ force: true });
-    const checkRelease = () => void checkMobileReleasePolicy().then(setReleaseDecision);
+    const checkRelease = () => void checkMobileReleasePolicy().then((decision) => {
+      setReleaseDecision(decision);
+      return syncAppUpdate(decision);
+    });
     checkRelease();
     const subscription = AppState.addEventListener("change", (state) => {
       if (state === "active") {
@@ -244,7 +249,7 @@ export default function App() {
           <Text style={styles.updateEyebrow}>COMPANY APP UPDATE</Text>
           <Text style={styles.updateTitle}>A required update is ready</Text>
           <Text style={styles.updateBody}>This device is using build {ENV.BUILD_NUMBER}. Harrington Field build {releaseDecision.policy.minimumBuild} or newer is required to continue securely.</Text>
-          {releaseDecision.policy.androidApkUrl ? (
+          {updateOffer(releaseDecision) ? <AppUpdateCard required /> : releaseDecision.policy.androidApkUrl ? (
             <Pressable accessibilityRole="button" onPress={() => void Linking.openURL(releaseDecision.policy.androidApkUrl!)} style={styles.updateButton}>
               <Text style={styles.updateButtonText}>Update Harrington Field</Text>
             </Pressable>

@@ -1,12 +1,14 @@
 import * as Application from "expo-application";
 
 export const ENV = {
-  APP_VERSION: "1.5.1",
+  // The installed version. An over-the-air update runs inside an older APK and
+  // must keep reporting (and comparing) the version that is really installed.
+  APP_VERSION: Application.nativeApplicationVersion || "1.5.4",
   // The build actually installed on the phone (Android versionCode). The old
   // Constants.androidManifest field no longer exists in this Expo SDK, so every
   // install reported the fallback and old and new APKs looked identical to the
   // server. The fallback only applies where the native value is unavailable.
-  BUILD_NUMBER: Number.parseInt(Application.nativeBuildVersion ?? "", 10) || 25,
+  BUILD_NUMBER: Number.parseInt(Application.nativeBuildVersion ?? "", 10) || 28,
   BASE_URL:
     process.env.EXPO_PUBLIC_BASE_URL?.replace(/\/$/, "") ??
     "",

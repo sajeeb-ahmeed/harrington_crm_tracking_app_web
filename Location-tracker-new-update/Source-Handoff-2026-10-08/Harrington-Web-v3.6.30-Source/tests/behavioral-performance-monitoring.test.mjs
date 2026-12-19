@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { PerformanceEvent } from "../db/models/index.ts";
@@ -38,4 +39,15 @@ test("client telemetry removes sensitive metadata and clamps unsafe values", asy
   } finally {
     await PerformanceEvent.deleteMany({ employeeId });
   }
+});
+
+test("a resent performance batch is accepted once and never blocks newer reports", async () => {
+  const employeeId = `performance-${randomUUID()}`;
+  const sent = { id: randomUUID(), kind: "MOBILE_API", name: "GET /api/first", success: true };
+  await storeClientPerformanceEvents({ employeeId, events: [sent] });
+  const accepted = await storeClientPerformanceEvents({ employeeId, events: [sent, { id: randomUUID(), kind: "MOBILE_CRASH", name: "newer", success: false }] });
+  assert.equal(accepted, 2);
+  const rows = await PerformanceEvent.find({ employeeId }).lean();
+  assert.deepEqual(rows.map((row) => row.name).sort(), ["GET /api/first", "newer"]);
+  await PerformanceEvent.deleteMany({ employeeId });
 });

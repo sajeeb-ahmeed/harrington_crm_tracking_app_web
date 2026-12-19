@@ -3,7 +3,7 @@ const baseConfig = {
   name: "Harrington Field",
   slug: "harrington-field",
   owner: "mohamedsajib",
-  version: "1.5.1",
+  version: "1.5.4",
   orientation: "portrait",
   scheme: "harrington-field",
   userInterfaceStyle: "light",
@@ -24,7 +24,7 @@ const baseConfig = {
   },
   android: {
     package: "com.harrington.field",
-    versionCode: 25,
+    versionCode: 28,
     allowBackup: false,
     adaptiveIcon: {
       foregroundImage: "./assets/adaptive-icon.png",
@@ -41,6 +41,8 @@ const baseConfig = {
       "RECORD_AUDIO",
       "RECEIVE_BOOT_COMPLETED",
       "REQUEST_IGNORE_BATTERY_OPTIMIZATIONS",
+      "REQUEST_INSTALL_PACKAGES",
+      "UPDATE_PACKAGES_WITHOUT_USER_ACTION",
       "VIBRATE",
       "MANAGE_OWN_CALLS",
       "USE_FULL_SCREEN_INTENT",

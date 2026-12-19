@@ -17,6 +17,8 @@ const BLOCKED_PERMISSIONS = new Set([
 
 const RELIABILITY_PERMISSION = "android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS";
 const RECOVERY_RECEIVER = ".WorkSessionRecoveryReceiver";
+const UPDATE_RECEIVER = ".AppUpdateReceiver";
+const UPDATE_JOB = ".AppUpdateJobService";
 
 module.exports = function withProductionAndroidHardening(config) {
   config = withAndroidManifest(config, (config) => {
@@ -50,6 +52,18 @@ module.exports = function withProductionAndroidHardening(config) {
     application.$["android:usesCleartextTraffic"] = "false";
     application.$["android:allowBackup"] = "false";
     application.receiver = application.receiver || [];
+    application.service = application.service || [];
+    if (!application.receiver.some((entry) => entry?.$?.["android:name"] === UPDATE_RECEIVER)) {
+      application.receiver.push({
+        $: { "android:name": UPDATE_RECEIVER, "android:enabled": "true", "android:exported": "false" },
+        "intent-filter": [{ action: [{ $: { "android:name": "android.intent.action.MY_PACKAGE_REPLACED" } }] }],
+      });
+    }
+    if (!application.service.some((entry) => entry?.$?.["android:name"] === UPDATE_JOB)) {
+      application.service.push({
+        $: { "android:name": UPDATE_JOB, "android:exported": "false", "android:permission": "android.permission.BIND_JOB_SERVICE" },
+      });
+    }
     if (!application.receiver.some((entry) => entry?.$?.["android:name"] === RECOVERY_RECEIVER)) {
       application.receiver.push({
         $: {
@@ -123,10 +137,9 @@ configurations.configureEach {
     // The module lives as a real Kotlin file next to this plugin. It used to be
     // an inline copy here, which drifted from the fixed source: a cloud build
     // (which regenerates android/) silently shipped the old module.
-    await fs.copyFile(
-      path.join(__dirname, "android", "WorkSessionServiceModule.kt"),
-      path.join(sourceDir, "WorkSessionServiceModule.kt"),
-    );
+    for (const file of ["WorkSessionServiceModule.kt", "ResilientHttpClient.kt", "AppUpdate.kt", "LocationOffAlert.kt"]) {
+      await fs.copyFile(path.join(__dirname, "android", file), path.join(sourceDir, file));
+    }
     // HTTPS trust: the phone's roots plus the Let's Encrypt roots, which
     // Android 7.0 (this app's minimum) does not ship. Debug builds also allow
     // plain HTTP to a local development server.
@@ -187,7 +200,7 @@ import com.facebook.react.uimanager.ViewManager
 class WorkSessionServicePackage : ReactPackage {
   override fun createNativeModules(
     reactContext: ReactApplicationContext,
-  ): List<NativeModule> = listOf(WorkSessionServiceModule(reactContext))
+  ): List<NativeModule> = listOf(WorkSessionServiceModule(reactContext), AppUpdateModule(reactContext))
 
   override fun createViewManagers(
     reactContext: ReactApplicationContext,
@@ -204,6 +217,16 @@ class WorkSessionServicePackage : ReactPackage {
         "PackageList(this).packages.apply {",
         "PackageList(this).packages.apply {\n          add(WorkSessionServicePackage())",
       );
+      await fs.writeFile(applicationPath, application, "utf8");
+    }
+    if (!application.includes("ResilientHttpClient.install(this)")) {
+      application = application.replace(
+        "    super.onCreate()\n",
+        "    super.onCreate()\n    ResilientHttpClient.install(this)\n    LocationOffAlert.install(this)\n",
+      );
+      if (!application.includes("ResilientHttpClient.install(this)")) {
+        throw new Error("MainApplication.kt changed: ResilientHttpClient could not be installed.");
+      }
       await fs.writeFile(applicationPath, application, "utf8");
     }
     return config;

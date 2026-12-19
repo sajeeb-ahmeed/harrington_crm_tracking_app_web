@@ -20,8 +20,8 @@ const SETTINGS = [
   { key: "mobile.minimum_supported_build", category: "mobile", value: Number(process.env.MINIMUM_FIELD_APP_BUILD || 18), description: "Oldest Android build supported by the current mobile release policy." },
   { key: "mobile.current_app_version", category: "mobile", value: "1.4.0", description: "Current supported Harrington Field application version." },
   { key: "mobile.current_runtime_version", category: "mobile", value: "1.4.0", description: "Current Expo runtime used to classify OTA-compatible devices." },
-  { key: "mobile.latest_update_id", category: "mobile", value: "01a0ec73-a4db-7edc-856e-77e0e2e5d2c2", description: "Latest production Expo update identifier." },
-  { key: "mobile.latest_android_apk_url", category: "mobile", value: "https://expo.dev/artifacts/eas/H8FYBPqOm4FDe-EYIq9H9RN2gom7xUyrQLP1WJS5o10.apk", description: "HTTPS download URL for the latest company-signed Android APK." },
+  { key: "mobile.latest_update_id", category: "mobile", value: "", description: "Latest production Expo update identifier. Empty: no OTA update is required." },
+  { key: "mobile.latest_android_apk_url", category: "mobile", value: "https://marketing.harrington.international/downloads/harrington-field.apk", description: "HTTPS download URL for the latest company-signed Android APK." },
   { key: "mobile.update_enforcement", category: "mobile", value: "WARN", description: "WARN reports outdated devices; REQUIRE_UPDATE blocks unsupported native builds after an APK URL is configured." },
 ];
 
@@ -64,26 +64,6 @@ export async function ensureEnterpriseDefaults(): Promise<void> {
       { $set: { value: 730, description: SETTINGS.find((setting) => setting.key === "location.retention_days")!.description } },
     );
   }
-  const previousPhaseOneUpdateId = "01a0e255-6fce-7737-97cf-6aa8bcefe722";
-  await SystemSetting.updateOne(
-    { key: "mobile.latest_update_id", value: previousPhaseOneUpdateId },
-    {
-      $set: {
-        value: "01a0e26c-4ce5-7ef1-9d05-cabaad1dbfcd",
-        description: SETTINGS.find((setting) => setting.key === "mobile.latest_update_id")!.description,
-      },
-    },
-  );
-  const previousPhaseTwoUpdateId = "01a0e26c-4ce5-7ef1-9d05-cabaad1dbfcd";
-  await SystemSetting.updateOne(
-    { key: "mobile.latest_update_id", value: previousPhaseTwoUpdateId },
-    {
-      $set: {
-        value: "01a0e60d-9591-7e99-9463-2c6b6f43bd09",
-        description: SETTINGS.find((setting) => setting.key === "mobile.latest_update_id")!.description,
-      },
-    },
-  );
   // Phase 4 introduces Android Telecom/ConnectionService and therefore needs
   // one native build update. Preserve administrator enforcement mode, but move
   // older release metadata to the new runtime so devices are classified as
@@ -99,26 +79,6 @@ export async function ensureEnterpriseDefaults(): Promise<void> {
   await SystemSetting.updateOne(
     { key: "mobile.current_runtime_version", value: "1.3.2" },
     { $set: { value: "1.4.0", description: SETTINGS.find((setting) => setting.key === "mobile.current_runtime_version")!.description } },
-  );
-  await SystemSetting.updateOne(
-    { key: "mobile.latest_update_id", value: "01a0e60d-9591-7e99-9463-2c6b6f43bd09" },
-    { $set: { value: "01a0e62a-ba36-7bb4-820c-3d879507d915", description: SETTINGS.find((setting) => setting.key === "mobile.latest_update_id")!.description } },
-  );
-  await SystemSetting.updateOne(
-    { key: "mobile.latest_update_id", value: "" },
-    { $set: { value: "01a0ec73-a4db-7edc-856e-77e0e2e5d2c2", description: SETTINGS.find((setting) => setting.key === "mobile.latest_update_id")!.description } },
-  );
-  await SystemSetting.updateOne(
-    { key: "mobile.latest_update_id", value: "01a0e62a-ba36-7bb4-820c-3d879507d915" },
-    { $set: { value: "01a0ec73-a4db-7edc-856e-77e0e2e5d2c2", description: SETTINGS.find((setting) => setting.key === "mobile.latest_update_id")!.description } },
-  );
-  await SystemSetting.updateOne(
-    { key: "mobile.latest_update_id", value: "01a0e7ba-23fc-7a4d-8080-15002ecbd44e" },
-    { $set: { value: "01a0ec73-a4db-7edc-856e-77e0e2e5d2c2", description: SETTINGS.find((setting) => setting.key === "mobile.latest_update_id")!.description } },
-  );
-  await SystemSetting.updateOne(
-    { key: "mobile.latest_android_apk_url", value: "" },
-    { $set: { value: "https://expo.dev/artifacts/eas/H8FYBPqOm4FDe-EYIq9H9RN2gom7xUyrQLP1WJS5o10.apk", description: SETTINGS.find((setting) => setting.key === "mobile.latest_android_apk_url")!.description } },
   );
   bootstrapped = true;
 }

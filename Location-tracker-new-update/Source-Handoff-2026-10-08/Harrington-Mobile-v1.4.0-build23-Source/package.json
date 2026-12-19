@@ -1,6 +1,6 @@
 {
   "name": "harrington-field",
-  "version": "1.5.1",
+  "version": "1.5.4",
   "private": true,
   "expo": {
     "autolinking": {
@@ -48,6 +48,7 @@
     "build:android:development": "npx --yes eas-cli@22.2.0 build --profile development --platform android",
     "build:android:apk": "npx --yes eas-cli@22.2.0 build --profile preview --platform android",
     "build:android:aab": "npx --yes eas-cli@22.2.0 build --profile production --platform android",
+    "release:android": "node scripts/release-android.mjs",
     "build:android:production-apk": "npx --yes eas-cli@22.2.0 build --profile production-apk --platform android",
     "build:ios": "npx --yes eas-cli@22.2.0 build --profile production --platform ios",
     "update:preview": "npx --yes eas-cli@22.2.0 update --channel preview --environment preview",

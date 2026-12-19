@@ -8,7 +8,7 @@ import com.facebook.react.uimanager.ViewManager
 class WorkSessionServicePackage : ReactPackage {
   override fun createNativeModules(
     reactContext: ReactApplicationContext,
-  ): List<NativeModule> = listOf(WorkSessionServiceModule(reactContext))
+  ): List<NativeModule> = listOf(WorkSessionServiceModule(reactContext), AppUpdateModule(reactContext))
 
   override fun createViewManagers(
     reactContext: ReactApplicationContext,

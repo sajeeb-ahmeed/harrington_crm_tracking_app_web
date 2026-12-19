@@ -9,7 +9,7 @@ test("phase 7 records device connection evidence without rejecting older app pay
     read("lib/schemas.ts"),
     read("db/models/enterprise.ts"),
     read("lib/domain/device-health.ts"),
-    read("../Harrington_Field_Mobile/src/tracking/health.ts"),
+    read("../Harrington-Mobile-v1.4.0-build23-Source/src/tracking/health.ts"),
   ]);
   assert.match(schema, /networkType:[\s\S]*\.optional\(\)/);
   assert.match(schema, /internetReachable:[\s\S]*\.optional\(\)/);

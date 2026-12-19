@@ -30,7 +30,7 @@ test("device center and native release gate expose auditable release evidence", 
   const [route, center, health] = await Promise.all([
     readFile(new URL("../app/api/admin-devices/route.ts", import.meta.url), "utf8"),
     readFile(new URL("../app/crm/enterprise/DeviceReleaseCenter.tsx", import.meta.url), "utf8"),
-    readFile(new URL("../../Harrington_Field_Mobile/src/tracking/health.ts", import.meta.url), "utf8"),
+    readFile(new URL("../../Harrington-Mobile-v1.4.0-build23-Source/src/tracking/health.ts", import.meta.url), "utf8"),
   ]);
   assert.match(route, /MOBILE_RELEASE_POLICY_UPDATED/);
   assert.match(route, /REQUIRE_UPDATE/);

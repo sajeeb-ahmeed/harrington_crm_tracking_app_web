@@ -31,10 +31,10 @@ test("out-of-order recovery preserves unresolved earlier gaps", () => {
 
 test("mobile keeps acknowledged evidence for automatic missing-sequence resend", async () => {
   const [database, queue, uploader, health] = await Promise.all([
-    readFile(new URL("../../Harrington_Field_Mobile/src/storage/database.ts", import.meta.url), "utf8"),
-    readFile(new URL("../../Harrington_Field_Mobile/src/tracking/queue.ts", import.meta.url), "utf8"),
-    readFile(new URL("../../Harrington_Field_Mobile/src/tracking/uploader.ts", import.meta.url), "utf8"),
-    readFile(new URL("../../Harrington_Field_Mobile/src/tracking/health.ts", import.meta.url), "utf8"),
+    readFile(new URL("../../Harrington-Mobile-v1.4.0-build23-Source/src/storage/database.ts", import.meta.url), "utf8"),
+    readFile(new URL("../../Harrington-Mobile-v1.4.0-build23-Source/src/tracking/queue.ts", import.meta.url), "utf8"),
+    readFile(new URL("../../Harrington-Mobile-v1.4.0-build23-Source/src/tracking/uploader.ts", import.meta.url), "utf8"),
+    readFile(new URL("../../Harrington-Mobile-v1.4.0-build23-Source/src/tracking/health.ts", import.meta.url), "utf8"),
   ]);
   assert.match(database, /CREATE TABLE IF NOT EXISTS delivered_points/);
   assert.match(queue, /applyServerAcknowledgement/);

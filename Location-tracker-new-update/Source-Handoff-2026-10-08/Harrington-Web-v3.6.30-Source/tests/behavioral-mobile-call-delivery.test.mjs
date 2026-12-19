@@ -3,7 +3,7 @@ import { readFile } from "node:fs/promises";
 import test from "node:test";
 
 const read = (path) => readFile(new URL(`../${path}`, import.meta.url), "utf8");
-const mobileRoot = new URL("../../Harrington_Field_Mobile/", import.meta.url);
+const mobileRoot = new URL("../../Harrington-Mobile-v1.4.0-build23-Source/", import.meta.url);
 const readMobile = (path) => readFile(new URL(path, mobileRoot), "utf8");
 
 test("incoming calls carry a short-lived dedicated push route", async () => {

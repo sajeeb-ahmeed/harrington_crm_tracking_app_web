@@ -34,7 +34,7 @@
 - `Harrington-Mobile-v1.5.0-build24-Source.zip` — শুধু ভবিষ্যতে অ্যাপ আবার বিল্ড করতে
 
 **তৈরি অ্যাপ (APK) — কর্মীদের জন্য:**
-`https://expo.dev/artifacts/eas/XWSSdybSaCAabcz0fN1oTQ-bQlXkjK_5pPg4VBXBpZ4.apk`
+`https://marketing.harrington.international/downloads/harrington-field.apk`
 
 ---
 
@@ -102,10 +102,10 @@ nano /opt/harrington/shared/.env.local
 এগুলো যেন থাকে (টেমপ্লেটে আগে থেকেই আছে):
 ```
 ALLOWED_ORIGINS=https://marketing.harrington.international
-TRUST_PROXY_HOPS=1
+TRUST_PROXY_HOPS=2
 MINIMUM_FIELD_APP_BUILD=25
 MOBILE_UPDATE_ENFORCEMENT=REQUIRE_UPDATE
-MOBILE_ANDROID_APK_URL=https://expo.dev/artifacts/eas/XWSSdybSaCAabcz0fN1oTQ-bQlXkjK_5pPg4VBXBpZ4.apk
+MOBILE_ANDROID_APK_URL=
 ```
 লাগলে বসান: `NEXT_PUBLIC_GOOGLE_MAPS_API_KEY=` (ম্যাপ), কলের TURN সেটিংস। **`DB_PASSWORD` আর `SESSION_SECRET` বদলাবেন না** — setup নিজে বানিয়েছে।
 সেভ: `Ctrl+O`, Enter, `Ctrl+X`।
@@ -159,7 +159,7 @@ cd /opt/harrington/current && node deploy/vps/preflight.mjs marketing.harrington
 
 ### ৭.২ হাতে-কলমে
 1. ব্রাউজারে `https://marketing.harrington.international` → অ্যাডমিন লগইন → **Location** পেজ খুলুন।
-2. একটা ফোনে পুরনো অ্যাপ মুছে নতুন APK ইনস্টল ([লিংক](https://expo.dev/artifacts/eas/XWSSdybSaCAabcz0fN1oTQ-bQlXkjK_5pPg4VBXBpZ4.apk)) → লগইন → Agree → লোকেশন অনুমতি।
+2. একটা ফোনে পুরনো অ্যাপ মুছে নতুন APK ইনস্টল ([লিংক](https://marketing.harrington.international/downloads/harrington-field.apk)) → লগইন → Agree → লোকেশন অনুমতি।
 3. **মোবাইল ডাটায়** Check in → একটু হাঁটুন → অ্যাডমিনের ম্যাপে নড়াচড়া দেখুন (১০–২০ সেকেন্ডের মধ্যে)।
 4. **Wi-Fi**-তে Check out → আবার Check in → **হটস্পটে** Check out।
 5. পুরনো অ্যাপ (যদি কারো ফোনে থাকে) খুললে "নতুন অ্যাপ ইনস্টল করুন" বার্তা দেখাবে — এটাই ঠিক।
@@ -167,7 +167,7 @@ cd /opt/harrington/current && node deploy/vps/preflight.mjs marketing.harrington
 ---
 
 ## ৮. কর্মীদের জানাতে
-> পুরনো Harrington Field অ্যাপ আনইনস্টল করুন। এই লিংক থেকে নতুন অ্যাপ নামিয়ে ইনস্টল করুন: https://expo.dev/artifacts/eas/XWSSdybSaCAabcz0fN1oTQ-bQlXkjK_5pPg4VBXBpZ4.apk
+> পুরনো Harrington Field অ্যাপ আনইনস্টল করুন। এই লিংক থেকে নতুন অ্যাপ নামিয়ে ইনস্টল করুন: https://marketing.harrington.international/downloads/harrington-field.apk
 > ইনস্টলের সময় ফোন "Install unknown apps" অনুমতি চাইলে Allow দিন। তারপর নিজের ইমেইল/পাসওয়ার্ডে লগইন করে Agree চাপুন ও লোকেশন অনুমতি দিন।
 
 ---
@@ -184,7 +184,13 @@ sudo bash /root/harrington-src/deploy/vps/deploy.sh /root/harrington-src
 ```
 npx eas-cli@22.2.0 update --channel production --message "কী বদলালো"
 ```
-**অ্যাপের বড় আপডেট (নতুন APK):** `app.config.js`-এ `versionCode` বাড়িয়ে নতুন বিল্ড → `.env.local`-এ `MINIMUM_FIELD_APP_BUILD` ও `MOBILE_ANDROID_APK_URL` বদলে `systemctl restart harrington-crm`।
+**অ্যাপের বড় আপডেট (নতুন APK):** `version` আর `versionCode` বাড়িয়ে মোবাইল সোর্স ফোল্ডারে এক কমান্ড:
+```
+npm run release:android
+```
+এটা নিজে বিল্ড করে, APK এই সার্ভারে রাখে আর নতুন ভার্সন ঘোষণা করে। 1.5.3 বা নতুন অ্যাপ নিজে থেকে নামিয়ে চেক-আউটের পর ইনস্টল করে। `MOBILE_ANDROID_APK_URL` খালি রাখতে হবে।
+
+**নেটওয়ার্ক:** সাইট চলে Cloudflare Tunnel দিয়ে (`deploy/vps/tunnel`)। `marketing` রেকর্ড আবার সরাসরি সার্ভারের IP-তে নেবেন না, তাহলে অনেক Robi/Airtel ফোন ঢুকতে পারবে না।
 
 ---
 
@@ -209,7 +215,7 @@ tail -n 50 /var/log/nginx/harrington.error.log   # ওয়েব সার্�
 | preflight-এ WebSocket FAIL | Nginx কনফিগ বদলানো হয়েছে কি না দেখুন: `nginx -t && systemctl reload nginx` |
 | preflight-এ IPv6 FAIL | DNS থেকে AAAA রেকর্ড মুছে দিন |
 | কর্মীরা "Sign-in paused" দেখছে | ৫ বার ভুল পাসওয়ার্ড — অ্যাডমিন প্যানেল থেকে পাসওয়ার্ড রিসেট করলেই খুলে যায় |
-| সবাই একসাথে "Too many requests" | `.env.local`-এ `TRUST_PROXY_HOPS=1` আছে কি না দেখুন (Cloudflare "Proxied" থাকলে 2) |
+| সবাই একসাথে "Too many requests" | `.env.local`-এ `TRUST_PROXY_HOPS=2` আছে কি না দেখুন (Cloudflare "Proxied" থাকলে 2) |
 | লগে "Lock wait timeout" | অ্যাপ নিজে রিট্রাই করে; বারবার দেখা গেলে লগসহ ডেভেলপারকে জানান |
 
 **গুরুত্বপূর্ণ নিয়ম:** অ্যাপ **একটাই প্রসেসে** চলবে (systemd সার্ভিস যেভাবে আছে)। PM2 cluster বা একাধিক কপি চালাবেন না — অ্যাডমিন লাইভ ম্যাপ নড়াচড়া মিস করবে।

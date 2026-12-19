@@ -678,11 +678,18 @@ async function executeReconciliation() {
     return;
   }
   if (!permissions.foreground || !permissions.servicesEnabled) {
-    stopFlushTimer();
-    // Keep the trackingSessionId so already-queued points can still upload
-    // once access returns, but do not collect while access is missing.
-    Queue.setRuntime({ trackingSessionId: Queue.getRuntime().trackingSessionId, policyTracking: false });
-    await stopLocationUpdates();
+    // Only a missing permission stops the service. With the phone's Location
+    // switch off Android simply delivers no positions and resumes by itself
+    // when it is back on. Stopping the service here was permanent: Android does
+    // not let an app in the background start it again, so the employee stayed
+    // invisible until they opened the app.
+    if (!permissions.foreground) {
+      stopFlushTimer();
+      // Keep the trackingSessionId so already-queued points can still upload
+      // once access returns, but do not collect while access is missing.
+      Queue.setRuntime({ trackingSessionId: Queue.getRuntime().trackingSessionId, policyTracking: false });
+      await stopLocationUpdates();
+    }
     // Attendance is still refreshed so the screen shows the real session.
     try {
       const attendance = await getAttendanceState();

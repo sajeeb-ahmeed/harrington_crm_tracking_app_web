@@ -58,7 +58,12 @@ export async function storeClientPerformanceEvents(input: {
     metadata: sanitizeMetadata(event.metadata),
     occurredAt: validDate(event.occurredAt),
   }));
-  if (records.length) await PerformanceEvent.insertMany(records);
+  // A phone resends a batch when our answer was lost. Reports that are already
+  // stored count as delivered: answering 409 made the phone resend the same
+  // batch for a week, which also held back every newer error and crash report.
+  await Promise.all(records.map((record) => PerformanceEvent.create(record).catch((error: { code?: string; errno?: number }) => {
+    if (error.code !== "ER_DUP_ENTRY" && error.errno !== 1062) throw error;
+  })));
   return records.length;
 }
 

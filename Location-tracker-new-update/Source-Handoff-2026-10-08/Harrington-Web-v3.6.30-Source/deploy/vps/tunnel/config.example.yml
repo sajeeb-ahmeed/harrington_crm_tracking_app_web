@@ -1,0 +1,17 @@
+# Cloudflare Tunnel "harrington-vps", installed at /opt/harrington-tunnel.
+#
+# Why: replies from this server to Cloudflare Dhaka and to many Robi/Airtel
+# phones are lost at Level3 Carrier (AS141440) in Bangladesh. The tunnel is
+# opened by the server towards Mumbai, so nothing crosses that route.
+# Do not point `marketing` straight at the server IP again.
+#
+# The credentials file is secret and stays on the server.
+tunnel: <TUNNEL-ID>
+credentials-file: /home/nonroot/.cloudflared/<TUNNEL-ID>.json
+metrics: 0.0.0.0:2000
+ingress:
+  - hostname: marketing.harrington.international
+    service: https://coolify-proxy:443
+    originRequest:
+      originServerName: marketing.harrington.international
+  - service: http_status:404
