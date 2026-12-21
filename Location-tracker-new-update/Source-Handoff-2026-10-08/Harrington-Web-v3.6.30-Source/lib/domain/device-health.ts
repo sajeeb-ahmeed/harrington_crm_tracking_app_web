@@ -31,6 +31,13 @@ export type DeviceHealthInput = {
   internetReachable?: boolean | null;
   connectionExpensive?: boolean | null;
   cellularGeneration?: "2g" | "3g" | "4g" | "5g" | null;
+  foregroundPermission?: boolean | null;
+  backgroundPermission?: boolean | null;
+  locationServicesEnabled?: boolean | null;
+  locationOffSince?: string | null;
+  locationOffReminders?: number | null;
+  locationOffExpired?: boolean | null;
+  notificationsEnabled?: boolean | null;
 };
 
 const asDate = (value?: string | null) => value ? new Date(value) : null;
@@ -43,14 +50,19 @@ export async function recordDeviceHealth(input: {
   receivedAt?: Date;
 }) {
   const receivedAt = input.receivedAt ?? new Date();
+  // Builds from 1.5.5 say in every report whether they can be located. Older
+  // ones only told the consent route, so fall back to what that stored.
+  const access = {
+    foregroundPermission: input.health.foregroundPermission ?? input.device.foregroundPermission,
+    backgroundPermission: input.health.backgroundPermission ?? input.device.backgroundPermission,
+    locationServicesEnabled: input.health.locationServicesEnabled ?? input.device.locationServicesEnabled,
+  };
   const assessment = assessDeviceSync({
     checkedIn: input.checkedIn,
     now: receivedAt,
     lastHealthAt: receivedAt,
     lastCapturedAt: input.health.lastCapturedAt,
-    foregroundPermission: input.device.foregroundPermission,
-    backgroundPermission: input.device.backgroundPermission,
-    locationServicesEnabled: input.device.locationServicesEnabled,
+    ...access,
     serviceRunning: input.health.serviceRunning,
     batteryOptimizationExempt: input.health.batteryOptimizationExempt,
     backgroundRestricted: input.health.backgroundRestricted,
@@ -60,6 +72,10 @@ export async function recordDeviceHealth(input: {
   const wasInterrupted = ["DELAYED", "OFFLINE", "ATTENTION"].includes(input.device.lastSyncState || "");
   const isHealthy = assessment.state === "LIVE" || assessment.state === "RECOVERING";
   const set: Partial<LocationDeviceRecord> = {
+    ...access,
+    notificationsEnabled: input.health.notificationsEnabled ?? input.device.notificationsEnabled ?? null,
+    locationOffReminders: input.health.locationOffReminders ?? 0,
+    locationOffExpired: input.health.locationOffExpired ?? false,
     lastSeenAt: receivedAt,
     lastHealthAt: receivedAt,
     lastServerReceiptAt: receivedAt,
@@ -103,5 +119,5 @@ export async function recordDeviceHealth(input: {
       { $set: { lastServerReceiptAt: receivedAt } },
     );
   }
-  return { assessment, recovered: wasInterrupted && isHealthy, receivedAt };
+  return { assessment, access, recovered: wasInterrupted && isHealthy, receivedAt };
 }

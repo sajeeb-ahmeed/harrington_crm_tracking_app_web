@@ -9,7 +9,7 @@ export type LocationEmployee = {
   location?: string;
   designation?: string;
   department?: string;
-  attendance?: { id: string; status: string; checkInTime: string; workingDurationMinutes: number } | null;
+  attendance?: { id: string; status: string; checkInTime: string; workingDurationMinutes: number; locationOffMinutes?: number; locationOffNowMinutes?: number | null } | null;
   trackingHealth?: TrackingHealthValue;
   trackingDiagnostics?: {
     state: string;
@@ -42,6 +42,8 @@ export type LocationEmployee = {
     foregroundPermission?: boolean;
     backgroundPermission: boolean;
     locationServicesEnabled: boolean;
+    notificationsEnabled?: boolean | null;
+    locationOffReminders?: number;
     lastSeenAt: string;
     lastHealthAt?: string | null;
     lastCapturedAt?: string | null;
@@ -78,7 +80,8 @@ export type LocationTrackingSession = {
   checkOutTime: string | null;
   startedAt: string;
   stoppedAt: string | null;
-  closureType: "MANUAL" | "AUTO_CLOSED" | "DEVICE_SWITCH";
+  closureType: "MANUAL" | "AUTO_CLOSED" | "DEVICE_SWITCH" | "LOCATION_OFF";
+  locationOffMinutes?: number;
   workingDurationMinutes: number;
   pointCount: number;
 };
@@ -114,16 +117,23 @@ export type TrackingIncidentView = {
 export const currentPlaceText = (place?: { label: string; precise: boolean } | null) =>
   place ? (place.precise ? place.label : `Near ${place.label}`) : "Place not resolved";
 
-export const trackingStatusLabel = (value: string | undefined, checkedIn: boolean) => {
+/**
+ * A phone with Location off still reports in, and the server then sends its old
+ * position again. Only a newer position proves that the employee is live.
+ */
+export const isNewerPosition = (next: { capturedAt: string }, current?: { capturedAt: string } | null) =>
+  !current || new Date(next.capturedAt).getTime() > new Date(current.capturedAt).getTime();
+
+export const trackingStatusLabel = (value: string | undefined, checkedIn: boolean, offMinutes?: number | null) => {
   if (!checkedIn) return "Checked out";
+  if (value === "gps_disabled") return `Checked in · Location is off${offMinutes ? ` · ${offMinutes} min` : ""}`;
+  if (value === "permission_denied") return `Checked in · Location not allowed${offMinutes ? ` · ${offMinutes} min` : ""}`;
   return ({
     live: "Live · all signals current",
     recovering: "Checked in · Recovering queued updates",
     delayed: "Checked in · Device signal delayed",
     stale: "Checked in · Position update overdue",
     offline: "Checked in · Device heartbeat offline",
-    permission_denied: "Checked in · Required access unavailable",
-    gps_disabled: "Checked in · Device positioning disabled",
     background_restricted: "Checked in · Background execution restricted",
     service_stopped: "Checked in · Work-session service stopped",
     attention: "Checked in · Device needs attention",

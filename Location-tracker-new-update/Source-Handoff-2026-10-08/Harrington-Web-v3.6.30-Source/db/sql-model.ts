@@ -379,6 +379,14 @@ export class SqlModel<T extends AnyRecord> {
       if (filter.entityId !== undefined) addScalar("entity_id_value", filter.entityId);
       if (filter.createdAt !== undefined) addScalar("event_created_at", filter.createdAt);
     }
+    // Every alert first looks for an earlier one about the same event. Without
+    // this the whole table travels to Node each time, and it only ever grows.
+    if (this.modelName === "Notification") {
+      for (const field of ["userId", "entityId"] as const) {
+        const value = filter[field];
+        if (typeof value === "string" && value) { where.push(`JSON_UNQUOTE(JSON_EXTRACT(data, '$.${field}')) = ?`); params.push(value); }
+      }
+    }
     if (this.modelName === "PerformanceEvent") {
       if (filter.employeeId !== undefined) addScalar("employee_id", filter.employeeId);
       if (filter.kind !== undefined) addScalar("kind_value", filter.kind);

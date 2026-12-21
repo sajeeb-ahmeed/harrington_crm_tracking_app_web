@@ -146,6 +146,17 @@ export async function reconcileClosedSessionIncidents(now = new Date()) {
   return recovered;
 }
 
+/**
+ * Only lost location access is worth a pop-up, judged by what the phone itself
+ * reported. Missing internet or a battery setting is not an employee's choice.
+ */
+export function escalationPush(incident: Pick<TrackingIncidentRecord, "type" | "evidence">, name?: string | null) {
+  const { locationServicesEnabled, foregroundPermission } = incident.evidence ?? {};
+  return incident.type !== "SYNC_INTERRUPTION" && (locationServicesEnabled === false || foregroundPermission === false)
+    ? { body: `${name || "An employee"} is checked in, but Location has been off for over 10 minutes.` }
+    : false as const;
+}
+
 export async function escalateOpenTrackingIncidents(now = new Date()) {
   const candidates = await TrackingIncident.find({ status: { $in: ["OPEN", "ACKNOWLEDGED"] }, escalatedAt: null }).lean<TrackingIncidentRecord[]>();
   const due = candidates.filter((incident) => shouldEscalateIncident(incident, now));
@@ -164,6 +175,7 @@ export async function escalateOpenTrackingIncidents(now = new Date()) {
         actionUrl: `/?view=locations&employeeId=${encodeURIComponent(incident.employeeId)}`,
         entityType: "TRACKING_INCIDENT_ESCALATED",
         entityId: incident.id,
+        push: escalationPush(incident, employee?.name),
       });
     }
     await TrackingIncident.updateOne({ id: incident.id }, { $set: { escalatedAt: now } });

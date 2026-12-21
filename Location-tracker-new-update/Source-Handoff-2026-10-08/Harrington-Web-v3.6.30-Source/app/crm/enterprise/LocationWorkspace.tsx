@@ -6,9 +6,10 @@ import type { EnterprisePagination as Pagination, ModuleProps } from "./contract
 import { ENTERPRISE_PERMISSIONS } from "./contracts";
 import { dateTime, DetailGrid, has, PageShell, Pager, StatePanel, useDeferredLoad } from "./shared";
 import { Avatar } from "../components/primitives";
+import { LocationOffBanner } from "./LocationOffBanner";
 import { useLocationTeamMap } from "../hooks/useLocationTeamMap";
 import { useEmployeeMovementMaps } from "../hooks/useEmployeeMovementMaps";
-import { currentPlaceText, trackingStatusLabel, type LocationDaySummary as DaySummary, type LocationDwellSegment as DwellSegment, type LocationEmployee as Employee, type LocationHour as Hour, type LocationPoint as RoutePoint, type LocationTimelineEntry as TimelineEntry, type LocationTrackingSession as Tracking, type TrackingIncidentView } from "./location-workspace-model";
+import { currentPlaceText, isNewerPosition, trackingStatusLabel, type LocationDaySummary as DaySummary, type LocationDwellSegment as DwellSegment, type LocationEmployee as Employee, type LocationHour as Hour, type LocationPoint as RoutePoint, type LocationTimelineEntry as TimelineEntry, type LocationTrackingSession as Tracking, type TrackingIncidentView } from "./location-workspace-model";
 export function LocationWorkspace({ actor, api, notify, focusEmployeeId = null }: ModuleProps & { focusEmployeeId?: string | null }) {
   const [employees, setEmployees] = useState<Employee[]>([]);
   const [selected, setSelected] = useState<Employee | null>(null);
@@ -115,13 +116,10 @@ export function LocationWorkspace({ actor, api, notify, focusEmployeeId = null }
         speedMetersPerSecond: source.speedMetersPerSecond ?? null,
         headingDegrees: source.headingDegrees ?? null,
       };
-      setEmployees((current) => current.map((employee) => employee.id === update.employeeId
+      setEmployees((current) => current.map((employee) => employee.id === update.employeeId && isNewerPosition(latest, employee.lastLocation)
         ? { ...employee, lastLocation: latest, trackingHealth: "live" }
         : employee));
-      setSelected((current) => {
-        if (!current || current.id !== update.employeeId) return current;
-        return { ...current, lastLocation: latest, trackingHealth: "live" };
-      });
+      setSelected((current) => current && current.id === update.employeeId && isNewerPosition(latest, current.lastLocation) ? { ...current, lastLocation: latest, trackingHealth: "live" } : current);
       setLastRefreshAt(new Date());
       const activeRouteSession = selectedWorkSessionRef.current;
       if (selectedRef.current?.id === update.employeeId && activeRouteSession?.status === "OPEN" && update.points?.length) {
@@ -174,7 +172,8 @@ export function LocationWorkspace({ actor, api, notify, focusEmployeeId = null }
     socket.on("tracking:health", () => { if (document.visibilityState === "visible") void load(true); });
     socket.on("tracking:incident", () => { if (document.visibilityState === "visible") void load(true); });
     const deltaTimer = window.setInterval(() => { void recoverDelta(); }, 5_000);
-    const resumeDelta = () => { if (document.visibilityState === "visible") void recoverDelta(); };
+    // A hidden tab skips updates: refresh the status too, not only the points.
+    const resumeDelta = () => { if (document.visibilityState === "visible") void load(true).then(recoverDelta); };
     document.addEventListener("visibilitychange", resumeDelta);
     window.addEventListener("online", resumeDelta);
     return () => {
@@ -423,7 +422,7 @@ export function LocationWorkspace({ actor, api, notify, focusEmployeeId = null }
             ? <StatePanel title="Preparing team status" detail="Connecting the authorized field view." tone="loading" />
             : roster.length === 0
               ? <StatePanel title="No matching employees" detail="Clear a filter to see more team members." />
-              : roster.map((employee) => <button className={`location-person${selected?.id === employee.id ? " selected" : ""}`} key={employee.id} aria-pressed={selected?.id === employee.id} onClick={() => void openHistory(employee)}><span className="location-person-avatar"><Avatar name={employee.name} photoKey={employee.photoKey} small /><span className={employee.trackingHealth === "live" ? "presence active" : "presence"} /></span><span className="location-person-copy"><strong>{employee.name}</strong><small>{employee.employeeId} · {employee.designation || employee.role}</small><span className="location-person-place"><MapPin size={12} aria-hidden="true" />{employee.lastLocation ? currentPlaceText(employee.currentPlace) : "No mapped position"}</span></span><span className={`location-meta ${employee.trackingHealth === "live" ? "healthy" : "attention"}`}><strong>{trackingStatusLabel(employee.trackingHealth, Boolean(employee.attendance))}</strong><small>{employee.trackingDiagnostics?.receivedAt ? `Received ${dateTime(employee.trackingDiagnostics.receivedAt)} · ${employee.trackingDiagnostics.quality || "—"} confidence` : employee.device?.lastSeenAt ? `Device receipt ${dateTime(employee.device.lastSeenAt)}` : "Waiting for first signal"}</small></span></button>)}
+              : roster.map((employee) => <button className={`location-person${selected?.id === employee.id ? " selected" : ""}`} key={employee.id} aria-pressed={selected?.id === employee.id} onClick={() => void openHistory(employee)}><span className="location-person-avatar"><Avatar name={employee.name} photoKey={employee.photoKey} small /><span className={employee.trackingHealth === "live" ? "presence active" : "presence"} /></span><span className="location-person-copy"><strong>{employee.name}</strong><small>{employee.employeeId} · {employee.designation || employee.role}</small><span className="location-person-place"><MapPin size={12} aria-hidden="true" />{employee.lastLocation ? currentPlaceText(employee.currentPlace) : "No mapped position"}</span></span><span className={`location-meta ${employee.trackingHealth === "live" ? "healthy" : "attention"}`}><strong>{trackingStatusLabel(employee.trackingHealth, Boolean(employee.attendance), employee.attendance?.locationOffNowMinutes)}</strong><small>{employee.trackingDiagnostics?.receivedAt ? `Received ${dateTime(employee.trackingDiagnostics.receivedAt)} · ${employee.trackingDiagnostics.quality || "—"} confidence` : employee.device?.lastSeenAt ? `Device receipt ${dateTime(employee.device.lastSeenAt)}` : "Waiting for first signal"}</small></span></button>)}
         </div>
         <Pager pagination={{ page: rosterPage, limit: rosterLimit, total: filteredEmployees.length, totalPages: rosterPages }} onPage={setRosterPage} />
       </section>
@@ -436,8 +435,9 @@ export function LocationWorkspace({ actor, api, notify, focusEmployeeId = null }
         <footer className="location-map-foot" aria-live="polite"><span><Crosshair size={16} />{selected ? `${selected.name} selected` : `${mappedCount} active map point${mappedCount === 1 ? "" : "s"}`}</span><small>Employees within 5 km appear as one compact team group. Select a group to reveal individual, status-aware positions. Checked-out employees remain available in the roster for history.</small></footer>
       </section>
       {selected && <aside className="enterprise-panel location-inspector" aria-label={`${selected.name} live movement details`}>
-        <header className="location-inspector-head"><div className="location-detail-identity"><Avatar name={selected.name} photoKey={selected.photoKey} /><div><span className="eyebrow">EMPLOYEE FOCUS</span><strong>{selected.name}</strong><span>{selected.employeeId} · {selected.designation || selected.role}</span><small>{trackingStatusLabel(selected.trackingHealth, Boolean(selected.attendance))}</small></div></div><button className="icon-button" aria-label="Close employee focus" onClick={() => setSelected(null)}><X size={18} /></button></header>
+        <header className="location-inspector-head"><div className="location-detail-identity"><Avatar name={selected.name} photoKey={selected.photoKey} /><div><span className="eyebrow">EMPLOYEE FOCUS</span><strong>{selected.name}</strong><span>{selected.employeeId} · {selected.designation || selected.role}</span><small>{trackingStatusLabel(selected.trackingHealth, Boolean(selected.attendance), selected.attendance?.locationOffNowMinutes)}</small></div></div><button className="icon-button" aria-label="Close employee focus" onClick={() => setSelected(null)}><X size={18} /></button></header>
         <div className="location-inspector-scroll">
+          <LocationOffBanner employee={selected} api={api} notify={notify} />
           <div className="movement-map-priority-grid">
             {selected.lastLocation ? <section className="street-location-card" aria-label={`Current street-level location for ${selected.name}`}>
               <div ref={selectedMapNode} className="live-map street-level-map" />
@@ -461,8 +461,8 @@ export function LocationWorkspace({ actor, api, notify, focusEmployeeId = null }
             </form>
             {trackingSessions.length ? <div className="work-session-grid">{trackingSessions.map((session) => <button type="button" className={`work-session-card${selectedWorkSession?.id === session.id ? " selected" : ""}${session.status === "OPEN" ? " active" : ""}`} key={session.id} aria-pressed={selectedWorkSession?.id === session.id} onClick={() => void selectWorkSession(session)}>
               <span className="work-session-icon"><Route size={18} /></span>
-              <span className="work-session-copy"><strong>{session.status === "OPEN" ? "Active work session" : `Session · ${session.date}`}</strong><small>{dateTime(session.checkInTime)} → {session.checkOutTime ? dateTime(session.checkOutTime) : "Now"}</small><span>{workDurationLabel(session.workingDurationMinutes)} · {session.pointCount} recorded point{session.pointCount === 1 ? "" : "s"}</span></span>
-              <span className={`work-session-state ${session.status.toLowerCase()}`}>{session.status === "OPEN" ? "LIVE" : session.closureType === "AUTO_CLOSED" ? "AUTO CLOSED" : session.closureType === "DEVICE_SWITCH" ? "DEVICE SWITCHED" : "COMPLETED"}</span>
+              <span className="work-session-copy"><strong>{session.status === "OPEN" ? "Active work session" : `Session · ${session.date}`}</strong><small>{dateTime(session.checkInTime)} → {session.checkOutTime ? dateTime(session.checkOutTime) : "Now"}</small><span>{workDurationLabel(session.workingDurationMinutes)} · {session.pointCount} recorded point{session.pointCount === 1 ? "" : "s"}{session.locationOffMinutes ? ` · Location off ${session.locationOffMinutes} min` : ""}</span></span>
+              <span className={`work-session-state ${session.status.toLowerCase()}`}>{session.status === "OPEN" ? "LIVE" : session.closureType === "AUTO_CLOSED" ? "AUTO CLOSED" : session.closureType === "DEVICE_SWITCH" ? "DEVICE SWITCHED" : session.closureType === "LOCATION_OFF" ? "LOCATION OFF" : "COMPLETED"}</span>
             </button>)}</div> : <StatePanel title="No work sessions in this range" detail="Adjust the date or status filter to review another check-in session." />}
             <Pager pagination={sessionPagination} onPage={(page) => selected && void loadSessions(selected, page, sessionFilters, true)} noun="sessions" />
           </section>}

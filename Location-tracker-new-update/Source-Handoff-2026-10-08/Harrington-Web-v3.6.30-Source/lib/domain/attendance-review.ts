@@ -17,7 +17,8 @@ export type AttendanceReviewSession = {
   checkInTime: Date;
   checkOutTime: Date | null;
   status: "OPEN" | "CLOSED";
-  closureType?: "MANUAL" | "AUTO_CLOSED" | "DEVICE_SWITCH";
+  closureType?: "MANUAL" | "AUTO_CLOSED" | "DEVICE_SWITCH" | "LOCATION_OFF";
+  locationOffMinutes?: number;
 };
 
 export type AttendanceReviewIncident = {
@@ -149,7 +150,7 @@ export function buildAttendanceReview(input: {
         status: sessions.length ? "CHECK_IN" : "NO_CHECK_IN",
         times: sessions.map((session) => timeLabel(session.checkInTime, input.timeZone)),
         checkOutTimes: sessions.map((session) => session.checkOutTime ? timeLabel(session.checkOutTime, input.timeZone) : "OPEN"),
-        sessionLines: sessions.map((session) => `IN ${timeLabel(session.checkInTime, input.timeZone)} · OUT ${session.checkOutTime ? timeLabel(session.checkOutTime, input.timeZone) : "OPEN"}${session.closureType === "AUTO_CLOSED" ? " · AUTO" : ""}`),
+        sessionLines: sessions.map((session) => `IN ${timeLabel(session.checkInTime, input.timeZone)} · OUT ${session.checkOutTime ? timeLabel(session.checkOutTime, input.timeZone) : "OPEN"}${session.closureType === "AUTO_CLOSED" ? " · AUTO" : session.closureType === "LOCATION_OFF" ? " · LOCATION OFF" : ""}`),
       };
     }
     const sessionCount = employeeSessions.length;
@@ -161,6 +162,8 @@ export function buildAttendanceReview(input: {
       : [`Check-in recorded on ${presentDays} of ${eligibleDays} eligible working days.`];
     if (sessionCount > presentDays) noteParts.push(`${sessionCount} sessions across ${presentDays} attendance day(s).`);
     if (autoClosedCount) noteParts.push(`Auto-closed session(s): ${autoClosedCount}.`);
+    const offMinutes = employeeSessions.reduce((sum, session) => sum + (session.locationOffMinutes ?? 0), 0);
+    if (offMinutes) noteParts.push(`Location off while checked in: ${offMinutes} min.`);
     if (latest?.status === "OPEN") noteParts.push("Latest session remains open.");
     return {
       ...user,
@@ -171,7 +174,7 @@ export function buildAttendanceReview(input: {
       sessionCount,
       autoClosedCount,
       lastCheckIn: latest?.checkInTime ?? null,
-      lastStatus: latest ? latest.closureType === "AUTO_CLOSED" ? "AUTO CLOSED" : latest.status : "NO CHECK-IN",
+      lastStatus: latest ? latest.closureType === "AUTO_CLOSED" ? "AUTO CLOSED" : latest.closureType === "LOCATION_OFF" ? "LOCATION OFF" : latest.status : "NO CHECK-IN",
       managementNote: noteParts.join(" "),
       auditNote: incidentNote(incidentsByEmployee.get(user.id) ?? []),
       sessions: employeeSessions,

@@ -1,3 +1,5 @@
+import { closeLeftoverTracking } from "@/lib/domain/tracking-progress";
+import { locationOffMinutes } from "@/lib/domain/location-off";
 import { randomUUID } from "node:crypto";
 import { AttendanceSession, TrackingSession, User } from "@/db/models";
 import { withTransaction } from "@/db/mysql";
@@ -50,6 +52,7 @@ async function resumeOnSameDevice(input: {
     if (!tracking) {
       const settings = await locationSettings();
       const trackingId = randomUUID();
+      await closeLeftoverTracking(actor.id, existing.id, new Date());
       await TrackingSession.create([{
         id: trackingId,
         employeeId: actor.id,
@@ -189,7 +192,7 @@ export async function GET(request: Request) {
     }, 0);
     return Response.json({
       generatedAt: generatedAt.toISOString(),
-      attendance: rows.map((row) => ({ ...withLiveDuration(row), employee: userMap.get(row.employeeId) || null })),
+      attendance: rows.map((row) => ({ ...withLiveDuration(row), locationOffMinutes: locationOffMinutes(row, generatedAt), employee: userMap.get(row.employeeId) || null })),
       active: active ? withLiveDuration(active) : null,
       tracking,
       today: {
@@ -374,6 +377,7 @@ export async function POST(request: Request) {
             checkInIdempotencyKey: idempotencyKey || null,
             notes: String(body.notes || "").trim().slice(0, 1000),
           }], { session });
+          await closeLeftoverTracking(actor.id, attendanceId, checkInAt);
           if (trackingId) await TrackingSession.create([{
             id: trackingId,
             employeeId: actor.id,

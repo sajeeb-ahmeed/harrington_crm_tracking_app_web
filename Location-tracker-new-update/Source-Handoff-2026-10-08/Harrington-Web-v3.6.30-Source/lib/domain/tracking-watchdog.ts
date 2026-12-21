@@ -8,7 +8,8 @@ import {
   User,
 } from "@/db/models";
 import { config } from "@/lib/env";
-import { notifyUsers, createNotification } from "@/lib/notify";
+import { notifyUsers } from "@/lib/notify";
+import { enforceLocationOff } from "@/lib/domain/location-off";
 import { escalateOpenTrackingIncidents, openOrRefreshTrackingIncident, reconcileClosedSessionIncidents } from "@/lib/domain/tracking-incidents";
 
 type Timestamp = Date | string | number | null | undefined;
@@ -102,6 +103,7 @@ export async function inspectCheckedInTracking(now = new Date()): Promise<number
     const device = attendance.deviceId
       ? deviceByIdentity.get(`${attendance.employeeId}:${attendance.deviceId}`) ?? latestByEmployee.get(attendance.employeeId)
       : latestByEmployee.get(attendance.employeeId);
+    if (await enforceLocationOff({ attendance, device, administratorIds, now })) continue;
     const assessment = assessTrackingWatchdog({
       now,
       checkInAt: attendance.checkInTime,
@@ -173,22 +175,8 @@ export async function inspectCheckedInTracking(now = new Date()): Promise<number
       entityId: incidentId,
     }))) continue;
 
-    const existingEmployeeNotice = await Notification.exists({
-      userId: attendance.employeeId,
-      entityType: "TRACKING_SYNC_INTERRUPTION_USER",
-      entityId: incidentId,
-    });
-    if (!existingEmployeeNotice) {
-      await createNotification({
-        userId: attendance.employeeId,
-        type: "WORK_SESSION_SYNC_INTERRUPTED",
-        title: "Work session connection needs attention",
-        message: "Harrington Field has not received a recent work-session update from this company device. Reopen the app and restore the required device access before continuing.",
-        priority: "HIGH",
-        entityType: "TRACKING_SYNC_INTERRUPTION_USER",
-        entityId: incidentId,
-      });
-    }
+    // The employee is not notified: a silent phone usually just has no internet.
+    // It keeps recording and uploads later, and there is nothing for them to fix.
     if (adminRecipients.length) {
       await notifyUsers(adminRecipients, {
         type: "TRACKING_SYNC_INTERRUPTED",
@@ -198,6 +186,7 @@ export async function inspectCheckedInTracking(now = new Date()): Promise<number
         actionUrl: `/?view=locations&employeeId=${encodeURIComponent(attendance.employeeId)}`,
         entityType: "TRACKING_SYNC_INTERRUPTION_ADMIN",
         entityId: incidentId,
+        push: false,
       });
     }
     await ActivityLog.create({

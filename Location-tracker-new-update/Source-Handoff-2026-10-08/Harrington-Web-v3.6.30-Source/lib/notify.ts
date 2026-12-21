@@ -12,7 +12,9 @@ export async function createNotification(input: {
   actionUrl?: string | null;
   entityType?: string | null;
   entityId?: string | null;
-  push?: {
+  /** false: web panel only, for events too frequent or too technical for a phone. */
+  push?: false | {
+    body?: string;
     data?: Record<string, unknown>;
     channelId?: string;
     categoryId?: string;
@@ -34,9 +36,10 @@ export async function createNotification(input: {
   });
   const payload = notification.toObject();
   emitRealtime("notification:new", payload, [`user:${input.userId}`]);
+  if (input.push === false) return payload;
   void sendPushToUsers([input.userId], {
     title: input.title,
-    body: input.message,
+    body: input.push?.body ?? input.message,
     data: {
       type: input.type,
       actionUrl: input.actionUrl ?? null,

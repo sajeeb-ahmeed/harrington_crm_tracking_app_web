@@ -88,7 +88,11 @@ export interface AttendanceSessionRecord {
   checkOutTime: Date | null;
   checkOutLocation: GeoPoint | null;
   status: "OPEN" | "CLOSED";
-  closureType?: "MANUAL" | "AUTO_CLOSED" | "DEVICE_SWITCH";
+  closureType?: "MANUAL" | "AUTO_CLOSED" | "DEVICE_SWITCH" | "LOCATION_OFF";
+  /** Start of the current stretch in which the phone could not be located. */
+  locationOffSince?: Date | null;
+  locationOffSeconds?: number;
+  locationOffCount?: number;
   workingDurationMinutes: number;
   trackingSessionId: string | null;
   deviceId?: string | null;
@@ -134,6 +138,11 @@ export interface LocationDeviceRecord {
   foregroundPermission: boolean;
   backgroundPermission: boolean;
   locationServicesEnabled: boolean;
+  /** False when Android hides this app's alerts; null for builds before 1.5.5. */
+  notificationsEnabled?: boolean | null;
+  /** Location-off reminders the phone has shown, and whether the last one has run out. */
+  locationOffReminders?: number;
+  locationOffExpired?: boolean;
   lastSeenAt: Date;
   lastHealthAt?: Date | null;
   lastCapturedAt?: Date | null;

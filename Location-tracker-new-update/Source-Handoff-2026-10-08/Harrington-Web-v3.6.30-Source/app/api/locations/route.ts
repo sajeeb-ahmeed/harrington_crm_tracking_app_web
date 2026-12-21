@@ -1,3 +1,4 @@
+import { locationOffMinutes } from "@/lib/domain/location-off";
 import { AttendanceSession, Client, LocationDevice, LocationPlace, TrackingSession, User, Visit } from "@/db/models";
 import { getActor, requirePermission } from "@/lib/auth";
 import { PERMISSIONS, scopedEmployeeIds } from "@/lib/permissions";
@@ -131,6 +132,8 @@ export async function GET(request: Request) {
             status: attendance.status,
             checkInTime: attendance.checkInTime,
             workingDurationMinutes: attendanceDurationMinutes(attendance),
+            locationOffMinutes: locationOffMinutes(attendance),
+            locationOffNowMinutes: attendance.locationOffSince ? Math.max(1, Math.round((Date.now() - new Date(attendance.locationOffSince).getTime()) / 60_000)) : null,
           } : null,
           trackingHealth,
           deviceReliability,
@@ -157,6 +160,8 @@ export async function GET(request: Request) {
             foregroundPermission: device.foregroundPermission,
             backgroundPermission: device.backgroundPermission,
             locationServicesEnabled: device.locationServicesEnabled,
+            notificationsEnabled: device.notificationsEnabled ?? null,
+            locationOffReminders: device.locationOffReminders ?? 0,
             lastSeenAt: device.lastSeenAt,
             lastHealthAt: device.lastHealthAt ?? null,
             lastCapturedAt: device.lastCapturedAt ?? null,
@@ -231,6 +236,7 @@ export async function GET(request: Request) {
           stoppedAt: tracking?.stoppedAt || attendance.checkOutTime,
           closureType: attendance.closureType || "MANUAL",
           workingDurationMinutes: attendanceDurationMinutes(attendance),
+          locationOffMinutes: locationOffMinutes(attendance),
           pointCount: pointCounts[index],
         };
       });

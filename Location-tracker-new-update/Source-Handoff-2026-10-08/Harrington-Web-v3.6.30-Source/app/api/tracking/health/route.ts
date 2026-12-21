@@ -4,6 +4,7 @@ import { audit } from "@/lib/audit";
 import { recordDeviceHealth } from "@/lib/domain/device-health";
 import { incidentTypeFromHealth, openOrRefreshTrackingIncident, recoverTrackingIncidents } from "@/lib/domain/tracking-incidents";
 import { resolveDeviceConsent } from "@/lib/domain/location-consent";
+import { trackLocationOff } from "@/lib/domain/location-off";
 import { notifyUsers } from "@/lib/notify";
 import { PERMISSIONS } from "@/lib/permissions";
 import { emitRealtime } from "@/lib/realtime";
@@ -37,6 +38,14 @@ export async function POST(request: Request) {
       checkedIn: Boolean(attendance),
       trackingSessionId: attendance?.trackingSessionId ?? body.trackingSessionId ?? null,
     });
+    if (attendance) {
+      await trackLocationOff({
+        attendance,
+        blocked: !result.access.locationServicesEnabled || !result.access.foregroundPermission,
+        reportedSince: body.health.locationOffSince,
+        now: result.receivedAt,
+      });
+    }
     emitRealtime("tracking:health", {
       employeeId: actor.id,
       deviceId: body.deviceId,
@@ -51,9 +60,7 @@ export async function POST(request: Request) {
     if (attendance && result.assessment.state === "ATTENTION") {
       const incidentType = incidentTypeFromHealth({
         reason: result.assessment.reason,
-        foregroundPermission: device.foregroundPermission,
-        backgroundPermission: device.backgroundPermission,
-        locationServicesEnabled: device.locationServicesEnabled,
+        ...result.access,
         serviceRunning: body.health.serviceRunning,
         backgroundRestricted: body.health.backgroundRestricted,
       });
@@ -79,9 +86,7 @@ export async function POST(request: Request) {
         startedAt: new Date(interruptionStart),
         observedAt: result.receivedAt,
         evidence: {
-          foregroundPermission: device.foregroundPermission,
-          backgroundPermission: device.backgroundPermission,
-          locationServicesEnabled: device.locationServicesEnabled,
+          ...result.access,
           serviceRunning: body.health.serviceRunning ?? null,
           backgroundRestricted: body.health.backgroundRestricted ?? null,
           batteryOptimizationExempt: body.health.batteryOptimizationExempt ?? null,
@@ -111,6 +116,7 @@ export async function POST(request: Request) {
             actionUrl: `/?view=locations&employeeId=${encodeURIComponent(actor.id)}`,
             entityType: "TRACKING_INCIDENT",
             entityId: opened.incident.id,
+            push: false,
           });
         }
       }
@@ -149,6 +155,7 @@ export async function POST(request: Request) {
           actionUrl: `/?view=locations&employeeId=${encodeURIComponent(actor.id)}`,
           entityType: "TRACKING_SYNC_RESTORED",
           entityId: recoveredIncidents[0]?.id || `${actor.id}:${body.deviceId}:${result.receivedAt.toISOString()}`,
+          push: false,
         });
       }
       await audit({

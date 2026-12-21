@@ -1,3 +1,4 @@
+import { saveTrackingProgress } from "@/lib/domain/tracking-progress";
 import { AttendanceSession, TrackingSession } from "@/db/models";
 import { getActor, requirePermission } from "@/lib/auth";
 import { writeCheckpoint } from "@/lib/domain/checkpoint-tracking";
@@ -56,7 +57,7 @@ export async function POST(request: Request) {
       const stationaryAnchorDue = !lastPersistedMs
         || reportedLocation.capturedAt.getTime() - lastPersistedMs >= STATIONARY_EVIDENCE_INTERVAL_MS;
       if (movedMeters < minMovement && !stationaryAnchorDue) {
-        await tracking.save();
+        await saveTrackingProgress(tracking);
         emitRealtime("location:update", {
           employeeId: actor.id,
           latest: { ...reportedLocation, source: body.source },
@@ -96,7 +97,7 @@ export async function POST(request: Request) {
           geofences,
         });
       }
-      await tracking.save();
+      await saveTrackingProgress(tracking);
       // Push to authorized live viewers (dashboard/map). The socket server places
       // them in `location:{employeeId}` rooms on connect based on their scope.
       emitRealtime("location:update", {

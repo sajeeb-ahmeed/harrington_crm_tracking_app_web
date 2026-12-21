@@ -1,3 +1,4 @@
+import { LOCATION_OFF_ACTIONS, type LocationOffAction } from "@/lib/domain/location-off";
 import { randomUUID } from "node:crypto";
 import { Department, PermissionDefinition, RoleDefinition, SystemSetting, User } from "@/db/models";
 import { getActor, hasPermission, requirePermission } from "@/lib/auth";
@@ -147,6 +148,11 @@ function validateSettingValue(key: string, value: unknown): unknown {
   if (key === "attendance.tracking_enabled") {
     if (typeof value !== "boolean") throw new Error("Attendance tracking enabled must be true or false.");
     return value;
+  }
+  if (key === "attendance.location_off_action") {
+    const action = String(value || "").trim().toUpperCase();
+    if (!LOCATION_OFF_ACTIONS.includes(action as LocationOffAction)) throw new Error("Location-off action must be ALERT or CHECK_OUT.");
+    return action;
   }
   if (key === "chat.location_keywords") {
     if (!Array.isArray(value) || value.length > 100) throw new Error("Location keywords must be an array with no more than 100 values.");

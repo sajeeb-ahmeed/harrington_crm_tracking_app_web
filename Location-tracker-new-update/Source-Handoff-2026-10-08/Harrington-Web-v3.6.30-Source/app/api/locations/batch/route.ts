@@ -1,3 +1,4 @@
+import { saveTrackingProgress } from "@/lib/domain/tracking-progress";
 import { AttendanceSession, LocationDevice, TrackingSession } from "@/db/models";
 import { getActor, requirePermission } from "@/lib/auth";
 import { writeCheckpoint } from "@/lib/domain/checkpoint-tracking";
@@ -301,8 +302,7 @@ export async function POST(request: Request) {
       tracking.missingSequenceNumbers = sequenceState.missing;
     }
     if (!historicalRecovery) tracking.lastServerReceiptAt = receivedAt;
-    if (!historicalRecovery && (latestForRealtime || persisted.length)) await tracking.save();
-    if (!historicalRecovery && reportedSequences.length && !latestForRealtime && !persisted.length) await tracking.save();
+    if (!historicalRecovery && (latestForRealtime || persisted.length || reportedSequences.length)) await saveTrackingProgress(tracking);
     if (!historicalRecovery && device && newestReportedPoint) {
       const quality = persisted.at(-1)?.quality ?? "LOW";
       await LocationDevice.updateOne({ id: device.id }, { $set: {

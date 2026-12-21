@@ -2,6 +2,7 @@ import { AttendanceSession, TrackingIncident, User } from "@/db/models";
 import { AccessError, getActor, requirePermission } from "@/lib/auth";
 import { audit } from "@/lib/audit";
 import { buildAttendanceReview, enumerateAttendanceDates, isAttendanceExportEmployee } from "@/lib/domain/attendance-review";
+import { locationOffMinutes } from "@/lib/domain/location-off";
 import { createAttendanceReviewWorkbook } from "@/lib/domain/attendance-review-workbook";
 import { businessBoundary, businessDateInZone, configuredBusinessTimeZone } from "@/lib/domain/business-time";
 import { PERMISSIONS, scopedEmployeeIds } from "@/lib/permissions";
@@ -50,9 +51,10 @@ export async function GET(request: Request) {
         .sort({ name: 1 })
         .lean(),
       AttendanceSession.find({ employeeId: { $in: scopedIds }, date: { $gte: from, $lte: to } })
-        .select("employeeId date checkInTime checkOutTime status closureType")
+        .select("employeeId date checkInTime checkOutTime status closureType locationOffSince locationOffSeconds")
         .sort({ checkInTime: 1 })
-        .lean(),
+        .lean()
+        .then((rows) => rows.map((row) => ({ ...row, locationOffMinutes: locationOffMinutes(row) }))),
       TrackingIncident.find({
         employeeId: { $in: scopedIds },
         startedAt: { $lte: rangeEnd },

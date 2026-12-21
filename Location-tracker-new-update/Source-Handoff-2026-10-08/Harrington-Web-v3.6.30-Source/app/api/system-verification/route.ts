@@ -105,7 +105,7 @@ export async function verifySystem() {
     ["attendance", "Broken attendance links", attendance.filter((row) => !userIds.has(row.employeeId) || (row.trackingSessionId && !trackingIds.has(row.trackingSessionId))).length, "Attendance must reference an employee and optional tracking session."],
     ["attendance-state", "Invalid attendance states", attendance.filter((row) =>
       (row.status === "OPEN" && (row.checkOutTime || row.checkOutLocation))
-      || (row.status === "CLOSED" && (!row.checkOutTime || (row.closureType !== "AUTO_CLOSED" && row.closureType !== "DEVICE_SWITCH" && !row.checkOutLocation)))
+      || (row.status === "CLOSED" && (!row.checkOutTime || (row.closureType !== "AUTO_CLOSED" && row.closureType !== "DEVICE_SWITCH" && row.closureType !== "LOCATION_OFF" && !row.checkOutLocation)))
     ).length, "Open sessions cannot contain checkout data; manually closed sessions require checkout time and location; automatic closures require checkout time."],
     ["tracking", "Broken tracking links", tracking.filter((row) => !userIds.has(row.employeeId) || !attendanceIds.has(row.attendanceSessionId)).length, "Tracking sessions must reference attendance."],
     ["tracking-state", "Invalid tracking states", tracking.filter((row) => (row.status === "ACTIVE" && row.stoppedAt) || (row.status === "STOPPED" && !row.stoppedAt)).length, "Active tracking cannot have a stop time and stopped tracking must have one."],

@@ -106,6 +106,13 @@ export const DeviceHealthSnapshot = z.object({
   internetReachable: z.boolean().nullable().optional(),
   connectionExpensive: z.boolean().nullable().optional(),
   cellularGeneration: z.enum(["2g", "3g", "4g", "5g"]).nullable().optional(),
+  foregroundPermission: z.boolean().nullable().optional(),
+  backgroundPermission: z.boolean().nullable().optional(),
+  locationServicesEnabled: z.boolean().nullable().optional(),
+  locationOffSince: z.string().datetime({ offset: true }).nullable().optional(),
+  locationOffReminders: z.number().int().min(0).max(100).nullable().optional(),
+  locationOffExpired: z.boolean().nullable().optional(),
+  notificationsEnabled: z.boolean().nullable().optional(),
 }).strict();
 
 export const DeviceDiagnosticBody = z.object({

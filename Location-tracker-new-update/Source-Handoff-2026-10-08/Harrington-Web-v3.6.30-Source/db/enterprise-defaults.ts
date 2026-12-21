@@ -15,6 +15,7 @@ const SETTINGS = [
   { key: "location.archive_after_days", category: "location", value: Number(process.env.LOCATION_ARCHIVE_AFTER_DAYS || 90), description: "Move completed location evidence from the hot operational table to the archive after this many days." },
   { key: "location.retention_days", category: "location", value: Number(process.env.LOCATION_RETENTION_DAYS || 730), description: "Permanently retain location evidence for this many days before audited deletion from the archive." },
   { key: "attendance.tracking_enabled", category: "attendance", value: true, description: "Allow foreground-only heartbeat checkpoints after check-in." },
+  { key: "attendance.location_off_action", category: "attendance", value: "CHECK_OUT", description: "When a checked-in phone keeps Location off after its 5 reminders, 5 minutes apart: CHECK_OUT ends the work session at the moment Location went off; ALERT only reminds." },
   { key: "chat.location_keywords", category: "chat", value: ["leaving", "going", "arrived", "reached", "location", "client", "office", "mohakhali", "gulshan", "banani", "uttara"], description: "Keywords that suggest attaching a current GPS snapshot to a message." },
   { key: "system.timezone", category: "system", value: "Asia/Dhaka", description: "Business reporting timezone." },
   { key: "mobile.minimum_supported_build", category: "mobile", value: Number(process.env.MINIMUM_FIELD_APP_BUILD || 18), description: "Oldest Android build supported by the current mobile release policy." },

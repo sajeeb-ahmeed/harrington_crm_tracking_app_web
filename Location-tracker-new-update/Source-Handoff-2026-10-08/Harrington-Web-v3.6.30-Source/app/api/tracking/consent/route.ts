@@ -241,7 +241,7 @@ export async function POST(request: Request) {
             lastReportedLocation: lastPosition ?? null,
           },
         });
-        await createNotification({
+        if (!mandatoryLocationReady) await createNotification({
           userId: actor.id,
           type: "MANDATORY_LOCATION_ACCESS_REQUIRED",
           title: "Work-session access requires attention",
@@ -250,6 +250,8 @@ export async function POST(request: Request) {
           actionUrl: null,
           entityType: "LOCATION_PERMISSION_INCIDENT",
           entityId: incidentId,
+          // The phone itself already shows "Turn on Location now".
+          push: false,
         });
         if (administratorIds.length) {
           await notifyUsers(administratorIds, {
@@ -260,6 +262,7 @@ export async function POST(request: Request) {
             actionUrl: "/?view=locations",
             entityType: "LOCATION_PERMISSION_INCIDENT",
             entityId: incidentId,
+            push: { body: `${actor.name} is checked in, but the phone's ${body.locationServicesEnabled ? "location permission was removed" : "Location is off"}.` },
           });
           adminAlertRecorded = true;
         }

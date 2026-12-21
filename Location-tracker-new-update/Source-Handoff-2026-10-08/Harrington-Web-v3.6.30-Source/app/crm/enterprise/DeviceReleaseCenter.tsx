@@ -32,6 +32,7 @@ type Device = {
   foregroundPermission: boolean;
   backgroundPermission: boolean;
   locationServicesEnabled: boolean;
+  notificationsEnabled?: boolean | null;
   serviceRunning?: boolean | null;
   batteryOptimizationExempt?: boolean | null;
   backgroundRestricted?: boolean | null;
@@ -128,7 +129,7 @@ export function DeviceReleaseCenter({ api, notify }: Pick<ModuleProps, "api" | "
           <td><strong>{device.employee?.name || "Unassigned device"}</strong><small>{device.employee?.employeeId || device.employeeId} · {[device.manufacturer, device.modelName].filter(Boolean).join(" ") || device.platform}</small></td>
           <td><StatusBadge value={device.release.nativeUpdateRequired ? "APK REQUIRED" : device.release.otaPending ? "OTA PENDING" : "CURRENT"} /><small>App {device.appVersion || "—"} · build {device.buildNumber ?? "—"}</small></td>
           <td>{device.online ? <span className="device-online"><Wifi size={14} />Online</span> : <span className="device-offline"><WifiOff size={14} />Offline</span>}<small>{device.networkType === "cellular" ? `Mobile data${device.cellularGeneration ? ` · ${device.cellularGeneration.toUpperCase()}` : ""}` : device.networkType === "wifi" ? "Wi-Fi" : device.networkType && device.networkType !== "unknown" ? device.networkType : device.lastSyncState || "Awaiting evidence"}{device.queueDepth ? ` · ${device.queueDepth} queued` : ""}</small></td>
-          <td><span>{device.foregroundPermission && device.backgroundPermission && device.locationServicesEnabled ? "Ready" : "Needs attention"}</span><small>{device.checkedIn ? "Checked in" : "Checked out"} · push {device.pushRegistered ? "ready" : "not registered"}</small></td>
+          <td><span>{device.foregroundPermission && device.backgroundPermission && device.locationServicesEnabled ? "Ready" : "Needs attention"}</span><small>{device.checkedIn ? "Checked in" : "Checked out"} · {device.notificationsEnabled === false ? "notifications blocked" : `push ${device.pushRegistered ? "ready" : "not registered"}`}</small></td>
           <td><span>{dateTime(device.lastSeenAt)}</span><small>{device.runtimeVersion ? `Runtime ${device.runtimeVersion}` : "Runtime not reported"}</small></td>
         </tr>)}</tbody>
       </table>
@@ -151,6 +152,7 @@ export function DeviceReleaseCenter({ api, notify }: Pick<ModuleProps, "api" | "
         ["Internet check", selected.internetReachable === true ? "Reachable" : selected.internetReachable === false ? "Not reachable" : "Not confirmed"],
         ["Data policy", selected.connectionExpensive === true ? "Metered / data saver may apply" : "Standard connection"],
         ["Permissions", selected.foregroundPermission && selected.backgroundPermission && selected.locationServicesEnabled ? "Required access ready" : "Needs attention"],
+        ["Notifications", selected.notificationsEnabled === false ? "Blocked on the phone" : selected.notificationsEnabled ? "Allowed" : "Not reported (needs app 1.5.5)"],
         ["Background", selected.backgroundRestricted ? "Restricted" : selected.batteryOptimizationExempt === false ? "Battery optimization active" : selected.serviceRunning ? "Work service running" : "Not confirmed"],
         ["Offline queue", `${selected.queueDepth ?? 0} pending update(s)${selected.oldestQueuedAt ? ` · oldest ${dateTime(selected.oldestQueuedAt)}` : ""}`],
         ["Delivery sequence", `captured ${selected.lastSequenceNumber ?? "—"} · acknowledged ${selected.lastAcknowledgedSequence ?? "—"}`],

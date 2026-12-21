@@ -32,6 +32,7 @@ export async function recordTrackingAnomaly(input: {
       priority: "HIGH",
       actionUrl: `/?view=locations&employeeId=${encodeURIComponent(input.employeeId)}`,
       entityType: "TRACKING_ANOMALY_REVIEW",
+      push: false,
       entityId: incidentId,
     });
   }

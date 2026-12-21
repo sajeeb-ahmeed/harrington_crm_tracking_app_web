@@ -3,6 +3,7 @@ import { LocateFixed, RefreshCw, UsersRound } from "lucide-react";
 import { io } from "socket.io-client";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { Api } from "../../enterprise";
+import { isNewerPosition } from "../../enterprise/location-workspace-model";
 import { businessTimeZone } from "../../enterprise/shared";
 import { Avatar } from "../../components/primitives";
 import { displayDesignation, displayRole } from "../../utils/formatters";
@@ -107,8 +108,8 @@ const healthLabel = (value?: LocationEmployee["trackingHealth"], checkedIn = fal
     delayed: "Sync delayed",
     stale: "Location update overdue",
     offline: "No recent sync",
-    permission_denied: "Location permission required",
-    gps_disabled: "GPS disabled",
+    permission_denied: "Location not allowed",
+    gps_disabled: "Location is off",
   } as Record<string, string>)[value || ""] || "Awaiting first location";
 };
 
@@ -196,15 +197,13 @@ export function DashboardLiveMap({
       );
       if (!latest) return;
       setEmployees((current) => current.map((employee) => {
-        if (employee.id !== update.employeeId) return employee;
+        if (employee.id !== update.employeeId || !isNewerPosition(latest, employee.lastLocation)) return employee;
         const ageMs = Date.now() - new Date(latest.capturedAt).getTime();
         const trackingHealth = !employee.attendance
           ? employee.trackingHealth
           : ageMs <= 2 * 60_000
             ? "live"
-            : ageMs <= 5 * 60_000
-              ? "delayed"
-              : "stale";
+            : ageMs <= 5 * 60_000 ? "delayed" : "stale";
         return { ...employee, lastLocation: latest, trackingHealth };
       }));
     };

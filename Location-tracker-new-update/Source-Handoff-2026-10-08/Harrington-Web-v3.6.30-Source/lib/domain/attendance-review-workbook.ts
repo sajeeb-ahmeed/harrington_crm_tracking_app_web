@@ -64,7 +64,7 @@ export async function createAttendanceReviewWorkbook(input: {
   ];
   const detail: XlsxSheet = { name: "Employee Detail", rows: detailRows, widths: [24, 14, 20, 22, 30, 18, 14, 14, 15, 17, 24, 56], merges: ["A1:L1"], freeze: { row: 3 }, autoFilter: `A3:L${Math.max(3, detailRows.length)}` };
 
-  const sessionHeaders = ["Employee", "Employee ID", "Business Date", "Check In", "Check Out", "Duration", "Session Status", "Closure"];
+  const sessionHeaders = ["Employee", "Employee ID", "Business Date", "Check In", "Check Out", "Duration", "Session Status", "Closure", "Location Off (min)"];
   const sessionRows: XlsxCell[][] = [
     [cell(`CHECK-IN / CHECK-OUT SESSION DETAIL · ${input.from} to ${input.to}`, 1)],
     [], sessionHeaders.map((value) => cell(value, 3)),
@@ -76,11 +76,11 @@ export async function createAttendanceReviewWorkbook(input: {
       sessionRows.push([
         cell(employee.name || "Unnamed employee", 9), cell(employee.employeeId || "—"), cell(session.date),
         cell(formatDateTime(session.checkInTime, input.timeZone)), cell(session.checkOutTime ? formatDateTime(session.checkOutTime, input.timeZone) : "OPEN"),
-        cell(`${Math.floor(minutes / 60)}h ${minutes % 60}m`), cell(session.status, session.status === "OPEN" ? 5 : 4), cell(session.closureType === "AUTO_CLOSED" ? "AUTO CLOSED" : session.closureType === "DEVICE_SWITCH" ? "DEVICE SWITCH" : session.checkOutTime ? "MANUAL" : "ACTIVE"),
+        cell(`${Math.floor(minutes / 60)}h ${minutes % 60}m`), cell(session.status, session.status === "OPEN" ? 5 : 4), cell(session.closureType === "AUTO_CLOSED" ? "AUTO CLOSED" : session.closureType === "DEVICE_SWITCH" ? "DEVICE SWITCH" : session.closureType === "LOCATION_OFF" ? "LOCATION OFF" : session.checkOutTime ? "MANUAL" : "ACTIVE"), cell(session.locationOffMinutes ?? 0, 10),
       ]);
     }
   }
-  const sessions: XlsxSheet = { name: "Session Detail", rows: sessionRows, widths: [24, 14, 16, 23, 23, 14, 16, 18], merges: ["A1:H1"], freeze: { row: 3 }, autoFilter: `A3:H${Math.max(3, sessionRows.length)}` };
+  const sessions: XlsxSheet = { name: "Session Detail", rows: sessionRows, widths: [24, 14, 16, 23, 23, 14, 16, 18, 18], merges: ["A1:I1"], freeze: { row: 3 }, autoFilter: `A3:I${Math.max(3, sessionRows.length)}` };
 
   const notesData = [
     ["Review window", `${input.from} to ${input.to} (${report.dates.length} reviewed working days).`],
@@ -91,6 +91,7 @@ export async function createAttendanceReviewWorkbook(input: {
     ["Ordering", "Employees are sorted by the lowest number of present days first, then check-in session count."],
     ["Authorized scope", "Only active operational employees visible to the exporting administrator are included. Super Admin, Admin, HR, and QA/test accounts are excluded."],
     ["Session detail", "Every attendance session is listed with check-in, check-out, elapsed duration, open/closed status, and automatic/manual closure evidence."],
+    ["Location off", "Minutes in which the checked-in phone reported that Location was switched off or not allowed. This time is unverified."],
     ["Generated", `${input.generatedAt.toISOString()} · Business timezone ${input.timeZone}.`],
   ];
   const notes: XlsxSheet = { name: "Notes", rows: [[cell("REPORT NOTES", 1)], [], [cell("Item", 3), cell("Management Interpretation", 3)], ...notesData.map(([name, value]) => [cell(name, 9), cell(value)])], widths: [24, 95], merges: ["A1:B1"], freeze: { row: 3 }, landscape: false };
