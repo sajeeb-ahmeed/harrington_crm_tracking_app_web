@@ -8,6 +8,10 @@
 // Options:
 //   --build <id>   publish an EAS build that already exists
 //   --dry-run      check everything, but do not upload or publish
+//   --optional     do not require the update: older builds keep working and
+//                  only see the update card. By default every older build is
+//                  refused (sign-in, check-in, uploads) until it updates, and
+//                  the app opens on its "A required update is ready" page.
 //
 // Needs: `npx eas-cli login`, and SSH access to the server. The SSH host is
 // `hvps` unless HARRINGTON_SSH_HOST says otherwise.
@@ -29,6 +33,7 @@ const PACKAGE = "com.harrington.field";
 const args = process.argv.slice(2);
 const option = (name) => (args.includes(name) ? args[args.indexOf(name) + 1] : undefined);
 const dryRun = args.includes("--dry-run");
+const required = !args.includes("--optional");
 const root = path.resolve(import.meta.dirname, "..");
 const config = createRequire(import.meta.url)("../app.config.js")({ config: {} });
 const version = config.version;
@@ -148,15 +153,18 @@ try {
 START TRANSACTION;
 UPDATE crm_system_settings SET data = JSON_SET(data, '$.value', '${url}') WHERE record_key = 'mobile.latest_android_apk_url';
 UPDATE crm_system_settings SET data = JSON_SET(data, '$.value', '${version}') WHERE record_key = 'mobile.current_app_version';
+${required ? `UPDATE crm_system_settings SET data = JSON_SET(data, '$.value', ${versionCode}) WHERE record_key = 'mobile.minimum_supported_build' AND CAST(JSON_UNQUOTE(data->'$.value') AS UNSIGNED) < ${versionCode};` : ""}
 COMMIT;
 `);
   const after = await liveRelease();
-  if (after.policy.currentAppVersion !== version || after.policy.androidApkUrl !== url) {
+  if (after.policy.currentAppVersion !== version || after.policy.androidApkUrl !== url || (required && after.policy.minimumBuild < versionCode)) {
     fail(`the server still announces ${after.policy.currentAppVersion} at ${after.policy.androidApkUrl}. Remove MOBILE_ANDROID_APK_URL in Coolify: it overrides this setting.`);
   }
   console.log(`\nPUBLISHED ${version} (build ${versionCode})`);
   console.log(`New phones:       ${SITE}/downloads/harrington-field.apk`);
-  console.log("Installed phones: download it on Wi-Fi and install it after check-out.");
+  console.log(required
+    ? `Installed phones: build ${versionCode} is now required. Older apps open on the update page and update in the app.`
+    : "Installed phones: download it on Wi-Fi and install it after check-out.");
 } finally {
   rmSync(work, { recursive: true, force: true });
 }
