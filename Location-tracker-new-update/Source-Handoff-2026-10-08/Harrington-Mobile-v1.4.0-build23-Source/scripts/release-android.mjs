@@ -139,7 +139,9 @@ try {
   step("Uploading to your server");
   const file = `harrington-field-${version}.apk`;
   run("scp", ["-q", apk, `${SSH}:${FOLDER}/.upload.apk`]);
-  ssh(`set -e; cd ${FOLDER}; echo "${sha256}  .upload.apk" | sha256sum -c --quiet; chmod 644 .upload.apk; cp .upload.apk .latest.apk; mv .upload.apk ${file}; mv .latest.apk harrington-field.apk`);
+  ssh(`set -e; cd ${FOLDER}; echo "${sha256}  .upload.apk" | sha256sum -c --quiet; chmod 644 .upload.apk; cp .upload.apk .latest.apk; mv .upload.apk ${file}; mv .latest.apk harrington-field.apk; mkdir -p ../retired; for old in harrington-field-*.apk; do [ "$old" = "${file}" ] || mv -f "$old" ../retired/; done`);
+  // Only the newest APK stays served. Every older link now redirects to it
+  // (see deploy/vps/downloads/nginx.conf), so no old version can be downloaded.
 
   step("Checking the public download");
   const url = `${SITE}/downloads/${file}`;

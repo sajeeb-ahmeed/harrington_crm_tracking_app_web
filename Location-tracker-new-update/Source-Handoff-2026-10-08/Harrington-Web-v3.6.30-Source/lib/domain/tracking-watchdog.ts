@@ -4,11 +4,14 @@ import {
   AttendanceSession,
   LocationDevice,
   Notification,
+  SystemSetting,
   TrackingSession,
   User,
 } from "@/db/models";
 import { config } from "@/lib/env";
 import { notifyUsers } from "@/lib/notify";
+import { sendSilentPushToUsers } from "@/lib/push";
+import { logger } from "@/lib/logger";
 import { enforceLocationOff } from "@/lib/domain/location-off";
 import { escalateOpenTrackingIncidents, openOrRefreshTrackingIncident, reconcileClosedSessionIncidents } from "@/lib/domain/tracking-incidents";
 
@@ -47,6 +50,38 @@ export function assessTrackingWatchdog(input: {
     ageSeconds,
     lastSignalAt,
   };
+}
+
+/** Silent wake pushes: first after 3 minutes of silence, then every 5, at most 6 an hour. */
+export const WAKE_PUSH_FIRST_AFTER_SECONDS = 180;
+export const WAKE_PUSH_INTERVAL_SECONDS = 300;
+export const WAKE_PUSH_MAX_PER_HOUR = 6;
+
+export function decideWakePush(input: {
+  now: Date;
+  ageSeconds: number;
+  lastWakeAt: Timestamp;
+  windowStartAt: Timestamp;
+  windowCount: number | null | undefined;
+}): { send: boolean; windowStartAt: Date | null; windowCount: number } {
+  const lastWakeAt = dateValue(input.lastWakeAt);
+  let windowStartAt = dateValue(input.windowStartAt);
+  let windowCount = Math.max(0, input.windowCount ?? 0);
+  if (!windowStartAt || input.now.getTime() - windowStartAt.getTime() >= 3_600_000) {
+    windowStartAt = null;
+    windowCount = 0;
+  }
+  const keep = { send: false, windowStartAt, windowCount };
+  if (input.ageSeconds < WAKE_PUSH_FIRST_AFTER_SECONDS) return keep;
+  if (lastWakeAt && input.now.getTime() - lastWakeAt.getTime() < WAKE_PUSH_INTERVAL_SECONDS * 1_000) return keep;
+  if (windowCount >= WAKE_PUSH_MAX_PER_HOUR) return keep;
+  return { send: true, windowStartAt: windowStartAt ?? input.now, windowCount: windowCount + 1 };
+}
+
+/** Switch: tracking.wake_push_enabled = "false" turns the wake pushes off. On by default. */
+async function wakePushEnabled() {
+  const row = await SystemSetting.findOne({ key: "tracking.wake_push_enabled" }).lean();
+  return String(row?.value ?? "true").toLowerCase() !== "false";
 }
 
 const latestDeviceByEmployee = <T extends { employeeId: string; lastSeenAt: Timestamp }>(devices: T[]) => {
@@ -97,6 +132,7 @@ export async function inspectCheckedInTracking(now = new Date()): Promise<number
   const latestByEmployee = latestDeviceByEmployee(devices);
   const deviceByIdentity = new Map(devices.map((device) => [`${device.employeeId}:${device.deviceId}`, device]));
   let created = 0;
+  const wakeEnabled = await wakePushEnabled().catch(() => false);
 
   for (const attendance of attendanceRows) {
     const tracking = attendance.trackingSessionId ? trackingById.get(attendance.trackingSessionId) : null;
@@ -120,6 +156,32 @@ export async function inspectCheckedInTracking(now = new Date()): Promise<number
         lastSyncReason: `No server receipt for ${assessment.ageSeconds}s`,
         interruptionStartedAt: device.interruptionStartedAt ?? assessment.lastSignalAt,
       } });
+    }
+
+    // Wake the quiet phone. Android stops the app on some phones (vivo, low
+    // memory) while it is checked in; a high-priority data message restarts it
+    // so it can resume tracking and send what it recorded. Nothing is shown to
+    // the employee, and phones without the handler ignore it.
+    if (wakeEnabled && device) {
+      const wake = decideWakePush({
+        now,
+        ageSeconds: assessment.ageSeconds,
+        lastWakeAt: device.wakePushAt,
+        windowStartAt: device.wakePushWindowStartAt,
+        windowCount: device.wakePushWindowCount,
+      });
+      if (wake.send) {
+        await LocationDevice.updateOne({ id: device.id }, { $set: {
+          wakePushAt: now,
+          wakePushWindowStartAt: wake.windowStartAt,
+          wakePushWindowCount: wake.windowCount,
+        } });
+        void sendSilentPushToUsers([attendance.employeeId], {
+          type: "TRACKING_WAKE",
+          attendanceSessionId: attendance.id,
+          sentAt: now.toISOString(),
+        }).catch((error) => logger.warn({ err: error instanceof Error ? error.message : String(error) }, "Tracking wake push failed"));
+      }
     }
 
     const deviceId = device?.deviceId || attendance.deviceId || "unregistered-device";

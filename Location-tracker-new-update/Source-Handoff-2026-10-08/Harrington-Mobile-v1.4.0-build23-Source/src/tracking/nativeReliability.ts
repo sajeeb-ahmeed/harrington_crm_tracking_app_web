@@ -1,4 +1,5 @@
 import { AppState, NativeModules, Platform } from "react-native";
+import * as SecureStore from "expo-secure-store";
 
 export type NativeReliabilityEvidence = {
   batteryOptimizationExempt: boolean;
@@ -191,4 +192,29 @@ export async function acknowledgeNativeProcessExit(timestamp: number) {
   } catch {
     // The server heartbeat watchdog still records an unreachable-device episode.
   }
+}
+
+const BACKGROUND_STOP_KEY = "harrington.reliability.lastStoppedAt.v1";
+
+/** Remembers that the phone had stopped tracking in the background (seen by a server wake). */
+export async function recordBackgroundStop(at = Date.now()): Promise<void> {
+  await SecureStore.setItemAsync(BACKGROUND_STOP_KEY, String(at)).catch(() => undefined);
+}
+
+/**
+ * When the phone last stopped the app in the background: a server wake that
+ * found tracking stopped, or Android ending the process (memory, battery
+ * manager). 0 when never.
+ */
+export async function lastBackgroundStopAt(evidence?: NativeReliabilityEvidence | null): Promise<number> {
+  const stored = Number(await SecureStore.getItemAsync(BACKGROUND_STOP_KEY).catch(() => null)) || 0;
+  const exit = evidence?.lastProcessExit;
+  // Android ApplicationExitInfo reasons the phone chose, not the employee:
+  // 2 killed by signal (OEM battery managers), 3 low memory, 9 excessive
+  // resource use, 13 other, 14 frozen. Only exits during a work session count.
+  const systemExit = exit && !exit.userRequested && [2, 3, 9, 13, 14].includes(exit.reason)
+    && evidence.lastTrackingActivatedAt > 0 && exit.timestamp > evidence.lastTrackingActivatedAt
+    ? exit.timestamp
+    : 0;
+  return Math.max(stored, systemExit);
 }

@@ -139,12 +139,27 @@ await check("OTA updates are checked, downloaded and applied without employee ac
     read("App.tsx"),
     read("src/updates/automaticUpdates.ts"),
   ]);
-  assert.match(app, /applyAvailableUpdate\(\{ force: true \}\)/);
+  // Every open checks visibly (spinner, then 0-100%), with time limits so
+  // nobody waits on a slow network, and never restarts during a call.
+  assert.match(app, /runVisibleUpdate\(\)/);
+  assert.match(app, /<UpdateOverlay \/>/);
   assert.match(app, /AppState\.addEventListener/);
+  assert.match(updater, /VISIBLE_CHECK_TIMEOUT_MS = 4_000/);
+  assert.match(updater, /restartIsSafe\(\)/);
   assert.match(updater, /Updates\.checkForUpdateAsync\(\)/);
   assert.match(updater, /Updates\.fetchUpdateAsync\(\)/);
   assert.match(updater, /Updates\.reloadAsync\(\)/);
   assert.match(updater, /RETRY_DELAYS_MS/);
+});
+
+await check("a silent server wake restarts stopped tracking and sends queued positions", async () => {
+  const [task, service] = await Promise.all([
+    read("src/calls/backgroundIncomingCall.ts"),
+    read("src/tracking/service.ts"),
+  ]);
+  assert.match(task, /payload\.type === "TRACKING_WAKE"/);
+  assert.match(service, /export function wakeTrackingFromPush/);
+  assert.match(service, /flush\(runtime\.trackingSessionId, \{ force: true \}\)/);
 });
 
 await check("temporary Android DNS resolution failures recover without repeated user action", async () => {

@@ -16,7 +16,8 @@ import { startAppMutationMonitor, stopAppMutationMonitor } from "./src/sync/serv
 import { AppUpdateCard } from "./src/components/AppUpdateCard";
 import { LocationOffGate } from "./src/components/LocationOffGate";
 import { syncAppUpdate, updateOffer } from "./src/updates/appUpdate";
-import { applyAvailableUpdate } from "./src/updates/automaticUpdates";
+import { applyAvailableUpdate, runVisibleUpdate, VISIBLE_RESUME_AFTER_MS } from "./src/updates/automaticUpdates";
+import { UpdateOverlay } from "./src/components/UpdateOverlay";
 import { checkMobileReleasePolicy, type MobileReleaseDecision } from "./src/updates/releasePolicy";
 import { configureNotificationInfrastructure, configureNotificationPresentation, registerPushNotifications } from "./src/notifications/service";
 import { Queue } from "./src/tracking/queue";
@@ -52,15 +53,21 @@ export default function App() {
   }, [authenticated]);
 
   useEffect(() => {
-    void applyAvailableUpdate({ force: true });
+    // Every open: check visibly (spinner, then 0-100% when an update exists).
+    void runVisibleUpdate();
+    let backgroundSince: number | null = null;
     const checkRelease = () => void checkMobileReleasePolicy().then((decision) => {
       setReleaseDecision(decision);
       return syncAppUpdate(decision);
     });
     checkRelease();
     const subscription = AppState.addEventListener("change", (state) => {
+      if (state === "background") backgroundSince = Date.now();
       if (state === "active") {
-        void applyAvailableUpdate();
+        const away = backgroundSince === null ? 0 : Date.now() - backgroundSince;
+        backgroundSince = null;
+        if (away >= VISIBLE_RESUME_AFTER_MS) void runVisibleUpdate();
+        else void applyAvailableUpdate();
         checkRelease();
       }
     });
@@ -238,6 +245,7 @@ export default function App() {
         />
         <ActivityIndicator color={colors.green} size="small" />
         <Text style={styles.bootText}>Preparing your workspace…</Text>
+        <UpdateOverlay />
       </View>
     );
   }
@@ -269,6 +277,7 @@ export default function App() {
         <LocationOffGate>
           <AppNavigation />
         </LocationOffGate>
+        <UpdateOverlay />
       </CallProvider>
     </SafeAreaProvider>
   );

@@ -48,6 +48,7 @@ import type {
 import { isIncomingCallNotification } from "../notifications/service";
 import { DevicePreferences } from "../auth/session";
 import { reconcileTracking } from "../tracking/service";
+import { setUpdateCallActive } from "../updates/automaticUpdates";
 import {
   finishNativeCall,
   markNativeCallActive,
@@ -97,6 +98,10 @@ export function CallProvider({ children }: PropsWithChildren) {
   const checkedIn = useAppStore((state) => state.attendanceCheckedIn);
   const [call, setCall] = useState<CallSnapshot | null>(null);
   const [phase, setPhase] = useState<CallPhase>("idle");
+  // An app update never restarts the app during a call.
+  useEffect(() => {
+    setUpdateCallActive(phase === "incoming" || phase === "ringing" || phase === "connecting" || phase === "active");
+  }, [phase]);
   const [muted, setMuted] = useState(false);
   const [speaker, setSpeaker] = useState(false);
   const [durationSeconds, setDurationSeconds] = useState(0);

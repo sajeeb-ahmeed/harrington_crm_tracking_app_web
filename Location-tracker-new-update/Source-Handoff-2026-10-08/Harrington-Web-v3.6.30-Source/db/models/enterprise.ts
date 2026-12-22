@@ -172,6 +172,10 @@ export interface LocationDeviceRecord {
   lastSyncReason?: string | null;
   interruptionStartedAt?: Date | null;
   lastRecoveredAt?: Date | null;
+  /** Silent wake pushes sent while the phone was quiet (see tracking-watchdog). */
+  wakePushAt?: Date | null;
+  wakePushWindowStartAt?: Date | null;
+  wakePushWindowCount?: number | null;
   createdAt: Date;
   updatedAt: Date;
 }

@@ -2,6 +2,7 @@ import * as Notifications from "expo-notifications";
 import * as TaskManager from "expo-task-manager";
 import { Platform } from "react-native";
 import { showNativeIncomingCallFromPush } from "./nativeCalling";
+import { wakeTrackingFromPush } from "../tracking/service";
 
 const TASK_NAME = "harrington-incoming-call-push-v1";
 
@@ -12,6 +13,11 @@ if (!TaskManager.isTaskDefined(TASK_NAME)) {
     let payload: Record<string, unknown> = raw && typeof raw === "object" ? raw as Record<string, unknown> : {};
     if (typeof raw?.dataString === "string") {
       try { payload = { ...payload, ...JSON.parse(raw.dataString) as Record<string, unknown> }; } catch { /* keep raw payload */ }
+    }
+    if (payload.type === "TRACKING_WAKE") {
+      // The server heard nothing from this checked-in phone for a few minutes.
+      await wakeTrackingFromPush();
+      return Notifications.BackgroundNotificationTaskResult.NewData;
     }
     if (payload.type !== "CHAT_CALL_INCOMING") return Notifications.BackgroundNotificationTaskResult.NoData;
     const shown = await showNativeIncomingCallFromPush({

@@ -30,6 +30,7 @@ import { correctDeviceTimestamp } from "../api/clock";
 import {
   acknowledgeNativeProcessExit,
   getNativeReliabilityEvidence,
+  recordBackgroundStop,
   recordNativeComplianceIncident,
   setNativeWorkSessionState,
 } from "./nativeReliability";
@@ -939,6 +940,65 @@ async function workSessionPulse() {
   if (!trackingSessionId || Date.now() - lastHealthSentAt < 5_000) return;
   lastHealthSentAt = Date.now();
   await sendDeviceHealth(trackingSessionId);
+}
+
+/** No position for this long while checked in means the location service is not delivering. */
+const WAKE_SERVICE_SILENT_MS = 90_000;
+let wakeInFlight: Promise<void> | null = null;
+
+/**
+ * Runs when the server's silent TRACKING_WAKE push arrives: the phone was
+ * quiet while checked in. Some phones (vivo, low memory) stop the app in the
+ * background; a high-priority push starts it again and briefly allows a
+ * foreground service to start. Restart tracking only when it really stopped,
+ * record one fresh position, and send everything that is waiting.
+ */
+export function wakeTrackingFromPush(): Promise<void> {
+  if (!wakeInFlight) {
+    wakeInFlight = (async () => {
+      await reconcileTracking();
+      const runtime = Queue.getRuntime();
+      if (!runtime.policyTracking || !runtime.trackingSessionId) return;
+      const permissions = await getTrackingPermissions();
+      if (permissions.foreground && permissions.servicesEnabled) {
+        const lastCapturedAt = Date.parse(Queue.health(runtime.trackingSessionId).lastCapturedAt ?? "");
+        const silent = !Number.isFinite(lastCapturedAt) || Date.now() - lastCapturedAt > WAKE_SERVICE_SILENT_MS;
+        if (silent) {
+          // The phone had stopped tracking: the setup guide shows again.
+          void recordBackgroundStop();
+          try {
+            if (await Location.hasStartedLocationUpdatesAsync(LOCATION_TASK_NAME)) {
+              await Location.stopLocationUpdatesAsync(LOCATION_TASK_NAME);
+            }
+            await Location.startLocationUpdatesAsync(LOCATION_TASK_NAME, locationTaskOptions());
+            locationFingerprint = `${ENV.LOCATION_SAMPLE_MS}:time-driven-v3`;
+          } catch {
+            // Android refused the restart; the fresh position and upload below still run.
+          }
+        }
+        try {
+          const location = await withDeadline(
+            Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.High, mayShowUserSettingsDialog: false }),
+            12_000,
+            "GPS is taking longer than expected.",
+          );
+          const latest = Queue.getRuntime();
+          if (latest.policyTracking && latest.trackingSessionId === runtime.trackingSessionId) {
+            Queue.enqueue(runtime.trackingSessionId, capturedPosition(location));
+            setQueueCount();
+          }
+        } catch {
+          // No fix in time: still send what is queued.
+        }
+      }
+      await flush(runtime.trackingSessionId, { force: true });
+      lastHealthSentAt = Date.now();
+      await sendDeviceHealth(runtime.trackingSessionId);
+    })().catch(() => undefined).finally(() => {
+      wakeInFlight = null;
+    });
+  }
+  return wakeInFlight;
 }
 
 if (Platform.OS === "android") {

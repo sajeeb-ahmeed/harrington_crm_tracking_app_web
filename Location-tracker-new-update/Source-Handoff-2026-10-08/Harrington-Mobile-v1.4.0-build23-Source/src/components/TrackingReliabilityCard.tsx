@@ -4,7 +4,7 @@ import * as Location from "expo-location";
 import * as SecureStore from "expo-secure-store";
 import { useCallback, useEffect, useState } from "react";
 import { AppState, Platform, Pressable, StyleSheet, Text, View } from "react-native";
-import { getNativeReliabilityEvidence, openAppSettings, requestBatteryReliability } from "../tracking/nativeReliability";
+import { getNativeReliabilityEvidence, lastBackgroundStopAt, openAppSettings, requestBatteryReliability } from "../tracking/nativeReliability";
 import { fonts } from "../theme/typography";
 
 // Android phone makers stop background apps to save battery, which pauses the
@@ -14,16 +14,16 @@ import { fonts } from "../theme/typography";
 
 const OEM_TIP_DONE_KEY = "harrington.reliability.oemTipDone.v1";
 
-type Check = { batteryOk: boolean; backgroundOk: boolean; oemTipDone: boolean };
+type Check = { batteryOk: boolean; backgroundOk: boolean; oemTipDone: boolean; stoppedAt: number };
 
 function oemTip(): string | null {
   const maker = `${Device.manufacturer ?? ""} ${Device.brand ?? ""}`.toLowerCase();
   if (/xiaomi|redmi|poco/.test(maker)) return "Xiaomi/Redmi: App info → turn ON Autostart, then Battery saver → No restrictions.";
   if (/oppo|realme|oneplus/.test(maker)) return "Oppo/Realme: App info → Battery usage → allow background activity and Auto launch.";
-  if (/vivo|iqoo/.test(maker)) return "Vivo: App info → Battery → High background power consumption → Allow; also turn on Autostart.";
+  if (/vivo|iqoo/.test(maker)) return "Vivo: App info → Battery → Background power consumption → Allow (or High background power consumption → Allow). Turn on Autostart. In Recent apps, pull Harrington Field down to lock it.";
   if (/huawei|honor/.test(maker)) return "Huawei/Honor: App launch → turn off Manage automatically, allow Auto-launch and Run in background.";
   if (/samsung/.test(maker)) return "Samsung: App info → Battery → Unrestricted. Also remove Harrington Field from Sleeping apps.";
-  if (/tecno|infinix|itel|transsion/.test(maker)) return "Tecno/Infinix: Phone Master → App auto-start → allow Harrington Field; Battery → no restrictions.";
+  if (/tecno|infinix|itel|transsion/.test(maker)) return "Tecno/Infinix: Phone Master → App auto-start → allow Harrington Field. App info → Battery → No restrictions. In Recent apps, lock Harrington Field.";
   return null;
 }
 
@@ -33,10 +33,15 @@ async function readCheck(): Promise<Check> {
     Location.getBackgroundPermissionsAsync().catch(() => null),
     SecureStore.getItemAsync(OEM_TIP_DONE_KEY).catch(() => null),
   ]);
+  const stoppedAt = await lastBackgroundStopAt(evidence).catch(() => 0);
+  // "Done" is a time. Older versions stored "1", which counts as long ago.
+  const doneAt = oemTipDone === "1" ? 1 : Number(oemTipDone) || 0;
   return {
     batteryOk: !evidence || (evidence.batteryOptimizationExempt === true && evidence.backgroundRestricted !== true),
     backgroundOk: background?.granted === true,
-    oemTipDone: oemTipDone === "1",
+    // The guide comes back when the phone stopped tracking after "Done".
+    oemTipDone: doneAt > 0 && stoppedAt <= doneAt,
+    stoppedAt,
   };
 }
 
@@ -92,12 +97,17 @@ export function TrackingReliabilityCard({ visible }: { visible: boolean }) {
 
       {showTip ? (
         <View style={styles.tip}>
+          {check.stoppedAt > 0 ? (
+            <Text style={styles.stopText}>
+              Your phone stopped Harrington Field in the background at {new Date(check.stoppedAt).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}. Please check these settings again.
+            </Text>
+          ) : null}
           <Text style={styles.tipText}>{tip}</Text>
           <View style={styles.tipActions}>
             <Pressable accessibilityRole="button" disabled={busy} onPress={() => void run(() => openAppSettings())} style={({ pressed }) => [styles.tipButton, pressed && styles.pressed]}>
               <Text style={styles.tipButtonText}>Open app settings</Text>
             </Pressable>
-            <Pressable accessibilityRole="button" disabled={busy} onPress={() => void run(() => SecureStore.setItemAsync(OEM_TIP_DONE_KEY, "1"))} style={({ pressed }) => [styles.tipButton, pressed && styles.pressed]}>
+            <Pressable accessibilityRole="button" disabled={busy} onPress={() => void run(() => SecureStore.setItemAsync(OEM_TIP_DONE_KEY, String(Date.now())))} style={({ pressed }) => [styles.tipButton, pressed && styles.pressed]}>
               <Text style={styles.tipButtonText}>Done</Text>
             </Pressable>
           </View>
@@ -115,6 +125,7 @@ const styles = StyleSheet.create({
   action: { alignItems: "center", borderColor: "rgba(216,178,106,0.28)", borderRadius: 10, borderWidth: 1, flexDirection: "row", justifyContent: "space-between", marginTop: 9, minHeight: 44, paddingHorizontal: 12 },
   actionText: { color: "#F4F1E9", flex: 1, fontFamily: fonts.medium, fontSize: 12 },
   tip: { borderTopColor: "rgba(216,178,106,0.16)", borderTopWidth: 1, marginTop: 10, paddingTop: 9 },
+  stopText: { color: "#F2C879", fontFamily: fonts.medium, fontSize: 11, lineHeight: 17, marginBottom: 6 },
   tipText: { color: "#CDE4D8", fontFamily: fonts.regular, fontSize: 11, lineHeight: 17 },
   tipActions: { flexDirection: "row", gap: 8, marginTop: 8 },
   tipButton: { alignItems: "center", borderColor: "rgba(216,178,106,0.28)", borderRadius: 10, borderWidth: 1, justifyContent: "center", minHeight: 40, paddingHorizontal: 12 },
