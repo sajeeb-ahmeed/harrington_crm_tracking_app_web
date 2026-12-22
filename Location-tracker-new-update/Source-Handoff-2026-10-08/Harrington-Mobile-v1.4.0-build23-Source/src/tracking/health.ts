@@ -3,9 +3,11 @@ import * as Device from "expo-device";
 import * as Updates from "expo-updates";
 import NetInfo from "@react-native-community/netinfo";
 import { apiJson } from "../api/client";
+import { singleFlight } from "../api/singleFlight";
 import { DevicePreferences } from "../auth/session";
 import { Queue } from "./queue";
-import { getNativeReliabilityEvidence } from "./nativeReliability";
+import { getAlertStatus, getNativeReliabilityEvidence } from "./nativeReliability";
+import { getTrackingPermissions } from "./permissions";
 
 export type DeviceHealthSnapshot = {
   clientReportedAt: string;
@@ -37,15 +39,24 @@ export type DeviceHealthSnapshot = {
   internetReachable: boolean | null;
   connectionExpensive: boolean | null;
   cellularGeneration: string | null;
+  foregroundPermission: boolean | null;
+  backgroundPermission: boolean | null;
+  locationServicesEnabled: boolean | null;
+  locationOffSince: string | null;
+  locationOffReminders: number | null;
+  locationOffExpired: boolean | null;
+  notificationsEnabled: boolean | null;
 };
 
 const isoFromEpoch = (value: number) => value > 0 ? new Date(value).toISOString() : null;
 
 export async function buildDeviceHealthSnapshot(trackingSessionId?: string | null): Promise<DeviceHealthSnapshot> {
   const queue = Queue.health(trackingSessionId ?? undefined);
-  const [reliability, network] = await Promise.all([
+  const [reliability, network, permissions, alerts] = await Promise.all([
     getNativeReliabilityEvidence(),
     NetInfo.fetch(),
+    getTrackingPermissions().catch(() => null),
+    getAlertStatus(),
   ]);
   const networkDetails = network.details as { isConnectionExpensive?: boolean; cellularGeneration?: string | null } | null;
   const state = AppState.currentState;
@@ -82,14 +93,20 @@ export async function buildDeviceHealthSnapshot(trackingSessionId?: string | nul
     internetReachable: network.isInternetReachable,
     connectionExpensive: networkDetails?.isConnectionExpensive ?? null,
     cellularGeneration: networkDetails?.cellularGeneration ?? null,
+    foregroundPermission: permissions?.foreground ?? null,
+    backgroundPermission: permissions?.background ?? null,
+    locationServicesEnabled: permissions?.servicesEnabled ?? null,
+    locationOffSince: alerts?.locationOffSince ?? null,
+    locationOffReminders: alerts?.locationOffReminders ?? null,
+    locationOffExpired: alerts?.locationOffExpired ?? null,
+    notificationsEnabled: alerts?.notificationsEnabled ?? null,
   };
 }
 
-let heartbeat: Promise<void> | null = null;
+const heartbeat = singleFlight<void>(3 * 60_000);
 
 export function sendDeviceHealth(trackingSessionId: string | null) {
-  if (heartbeat) return heartbeat;
-  heartbeat = (async () => {
+  return heartbeat(async () => {
     const [deviceId, health] = await Promise.all([
       DevicePreferences.getDeviceId(),
       buildDeviceHealthSnapshot(trackingSessionId),
@@ -98,8 +115,5 @@ export function sendDeviceHealth(trackingSessionId: string | null) {
       method: "POST",
       body: JSON.stringify({ trackingSessionId, deviceId, health }),
     });
-  })().finally(() => {
-    heartbeat = null;
   });
-  return heartbeat;
 }

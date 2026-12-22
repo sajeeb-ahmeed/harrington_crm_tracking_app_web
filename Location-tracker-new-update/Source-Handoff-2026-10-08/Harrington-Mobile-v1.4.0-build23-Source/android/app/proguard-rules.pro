@@ -12,3 +12,7 @@
 -keep class com.facebook.react.turbomodule.** { *; }
 
 # Add any project specific keep options here:
+
+# Harrington: loaded by name when Android starts the app in the background.
+-keep class * implements expo.modules.apploader.HeadlessAppLoader { *; }
+-keep interface expo.modules.apploader.HeadlessAppLoader { *; }

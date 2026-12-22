@@ -1,3 +1,5 @@
+import { AppState } from "react-native";
+
 const DNS_RETRY_DELAYS_MS = [0, 750, 2_000] as const;
 const TRANSIENT_RETRY_DELAYS_MS = [0, 600] as const;
 // 6 seconds was shorter than a normal request on 2G/EDGE or congested 3G, so
@@ -7,6 +9,17 @@ const TRANSIENT_HTTP_STATUSES = new Set([408, 500, 502, 503, 504]);
 
 function wait(milliseconds: number) {
   return new Promise<void>((resolve) => setTimeout(resolve, milliseconds));
+}
+
+/**
+ * Android stops JavaScript timers while the app is in the background, so a
+ * pause between two attempts would last until someone opens the app. A short
+ * loss of signal then blocked every later upload for hours. In the background
+ * the request fails at once instead: tracking tries again by itself with the
+ * next position, a few seconds later.
+ */
+function canPause() {
+  return AppState.currentState === "active";
 }
 
 function isDnsResolutionFailure(error: unknown) {
@@ -42,9 +55,13 @@ export async function fetchWithDnsRecovery(
   options: RecoveryOptions = {},
 ): Promise<Response> {
   let lastError: unknown;
+  let lastResponse: Response | null = null;
   const delays = options.retryDelaysMs ?? (options.retryTransient ? TRANSIENT_RETRY_DELAYS_MS : DNS_RETRY_DELAYS_MS);
   for (const [attempt, delay] of delays.entries()) {
-    if (delay) await wait(delay);
+    if (delay) {
+      if (attempt > 0 && !canPause()) break;
+      await wait(delay);
+    }
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), options.timeoutMs ?? DEFAULT_TIMEOUT_MS);
     const cancel = () => controller.abort();
@@ -62,12 +79,14 @@ export async function fetchWithDnsRecovery(
         && TRANSIENT_HTTP_STATUSES.has(response.status)
         && attempt < delays.length - 1
       ) {
+        lastResponse = response;
         continue;
       }
       return response;
     } catch (error) {
       if (init?.signal?.aborted) throw new Error("Request was cancelled.");
       lastError = error;
+      lastResponse = null;
       const retryable = options.retryTransient
         ? isTransientNetworkFailure(error)
         : isDnsResolutionFailure(error);
@@ -77,5 +96,6 @@ export async function fetchWithDnsRecovery(
       init?.signal?.removeEventListener("abort", cancel);
     }
   }
+  if (lastResponse) return lastResponse;
   throw lastError;
 }

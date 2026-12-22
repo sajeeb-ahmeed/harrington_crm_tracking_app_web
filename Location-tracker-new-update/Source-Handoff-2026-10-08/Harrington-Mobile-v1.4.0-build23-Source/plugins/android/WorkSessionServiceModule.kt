@@ -46,7 +46,35 @@ class WorkSessionServiceModule(
         if (active) putBoolean(WorkSessionRecoveryReceiver.KEY_RECOVERY_PENDING, false)
       }
       .apply()
+    LocationOffAlert.refresh(reactApplicationContext.applicationContext)
+    WorkSessionPulse.schedule(reactApplicationContext.applicationContext)
     promise.resolve(true)
+  }
+
+  @ReactMethod
+  fun getAlertStatus(promise: Promise) {
+    val context = reactApplicationContext.applicationContext
+    promise.resolve(Arguments.createMap().apply {
+      putBoolean("notificationsEnabled", LocationOffAlert.notificationsOn(context))
+      putDouble("locationOffSince", LocationOffAlert.offSince(context).toDouble())
+      putInt("locationOffReminders", LocationOffAlert.reminders(context))
+      putBoolean("locationOffExpired", LocationOffAlert.expired(context))
+    })
+  }
+
+  @ReactMethod
+  fun openNotificationSettings(promise: Promise) {
+    promise.resolve(
+      (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && tryStart(
+        Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+          .putExtra(Settings.EXTRA_APP_PACKAGE, reactApplicationContext.packageName),
+      )) || tryStart(
+        Intent(
+          Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+          Uri.parse("package:${reactApplicationContext.packageName}"),
+        ),
+      ),
+    )
   }
 
   @ReactMethod

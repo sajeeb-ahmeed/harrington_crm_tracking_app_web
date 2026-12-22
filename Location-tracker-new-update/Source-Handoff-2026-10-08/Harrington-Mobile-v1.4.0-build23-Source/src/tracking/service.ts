@@ -1,6 +1,6 @@
 import * as Location from "expo-location";
 import * as TaskManager from "expo-task-manager";
-import { AppState, NativeModules, Platform } from "react-native";
+import { AppRegistry, AppState, NativeModules, Platform } from "react-native";
 import { ApiError, apiJson } from "../api/client";
 import { DevicePreferences, LOCATION_CONSENT_VERSION, Session } from "../auth/session";
 import { ENV } from "../config/env";
@@ -25,6 +25,7 @@ import { sendDeviceHealth } from "./health";
 import { syncPendingCheckout } from "./attendanceSync";
 import { subscribeNetworkRecovery } from "./networkRecovery";
 import { withDeadline } from "../api/deadline";
+import { singleFlight } from "../api/singleFlight";
 import { correctDeviceTimestamp } from "../api/clock";
 import {
   acknowledgeNativeProcessExit,
@@ -43,7 +44,6 @@ let flushTimer: ReturnType<typeof setInterval> | null = null;
 let uploadDebounce: ReturnType<typeof setTimeout> | null = null;
 let locationFingerprint = "";
 let geofenceFingerprint = "";
-let reconciliation: Promise<void> | null = null;
 let recovery: Promise<void> | null = null;
 let recoveryPosition: Promise<Location.LocationObject> | null = null;
 let networkRecoverySubscription: (() => void) | null = null;
@@ -702,6 +702,16 @@ async function executeReconciliation() {
         todaySessions: attendance.today.sessions || [],
         attendanceDeviceId: attendance.today.deviceId,
       });
+      if (!attendance.today.checkedIn) {
+        // The server ended the session, e.g. because Location stayed off.
+        // Nothing is left to record, so the reminders must stop as well.
+        stopFlushTimer();
+        await stopNativeTracking();
+        await setNativeWorkSessionState(false, null);
+        Queue.setRuntime({ trackingSessionId: null, policyTracking: false });
+        useAppStore.getState().set({ trackingSession: null, policyTracking: false, geofenceStandby: false, trackingError: null });
+        return;
+      }
     } catch {
       // Offline: keep the last known attendance state.
     }
@@ -784,26 +794,21 @@ export async function reportPermissionState(current?: Awaited<ReturnType<typeof 
 // the app was restarted. Bound each reconciliation so the next one can run.
 const RECONCILIATION_DEADLINE_MS = 45_000;
 
-export async function reconcileTracking() {
-  if (!reconciliation) {
-    reconciliation = withDeadline(
-      executeReconciliation(),
-      RECONCILIATION_DEADLINE_MS,
-      "Work-session status check is taking longer than expected. It will retry automatically.",
-    )
-      .catch((error) => {
-        useAppStore.getState().set({
-          trackingError:
-            error instanceof Error
-              ? error.message
-              : "Could not refresh the tracking policy.",
-        });
-      })
-      .finally(() => {
-        reconciliation = null;
-      });
-  }
-  return reconciliation;
+const reconciliation = singleFlight<void>(3 * 60_000);
+
+export function reconcileTracking() {
+  return reconciliation(() => withDeadline(
+    executeReconciliation(),
+    RECONCILIATION_DEADLINE_MS,
+    "Work-session status check is taking longer than expected. It will retry automatically.",
+  ).catch((error) => {
+    useAppStore.getState().set({
+      trackingError:
+        error instanceof Error
+          ? error.message
+          : "Could not refresh the tracking policy.",
+    });
+  }));
 }
 
 export async function activateTrackingAfterCheckIn(session: TrackingSession) {
@@ -921,6 +926,23 @@ async function backgroundWake() {
   await reconcileTracking();
   const runtime = Queue.getRuntime();
   if (runtime.trackingSessionId) await flush(runtime.trackingSessionId);
+}
+
+/**
+ * Runs when Android's alarm wakes the app during a work session. Unlike the
+ * location task it also runs when no position arrives, so the server hears
+ * "phone on, Location off" instead of nothing.
+ */
+async function workSessionPulse() {
+  await backgroundWake();
+  const { trackingSessionId } = Queue.getRuntime();
+  if (!trackingSessionId || Date.now() - lastHealthSentAt < 5_000) return;
+  lastHealthSentAt = Date.now();
+  await sendDeviceHealth(trackingSessionId);
+}
+
+if (Platform.OS === "android") {
+  AppRegistry.registerHeadlessTask("HarringtonWorkSessionPulse", () => () => workSessionPulse().catch(() => undefined));
 }
 
 async function refreshBackgroundPolicyIfDue() {

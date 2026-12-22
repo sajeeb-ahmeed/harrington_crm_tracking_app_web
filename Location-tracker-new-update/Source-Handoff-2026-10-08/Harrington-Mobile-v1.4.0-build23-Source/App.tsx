@@ -14,6 +14,7 @@ import { fontAssets, fonts } from "./src/theme/typography";
 import { OfflineQueue } from "./src/sync/offlineQueue";
 import { startAppMutationMonitor, stopAppMutationMonitor } from "./src/sync/service";
 import { AppUpdateCard } from "./src/components/AppUpdateCard";
+import { LocationOffGate } from "./src/components/LocationOffGate";
 import { syncAppUpdate, updateOffer } from "./src/updates/appUpdate";
 import { applyAvailableUpdate } from "./src/updates/automaticUpdates";
 import { checkMobileReleasePolicy, type MobileReleaseDecision } from "./src/updates/releasePolicy";
@@ -265,7 +266,9 @@ export default function App() {
   return (
     <SafeAreaProvider>
       <CallProvider>
-        <AppNavigation />
+        <LocationOffGate>
+          <AppNavigation />
+        </LocationOffGate>
       </CallProvider>
     </SafeAreaProvider>
   );

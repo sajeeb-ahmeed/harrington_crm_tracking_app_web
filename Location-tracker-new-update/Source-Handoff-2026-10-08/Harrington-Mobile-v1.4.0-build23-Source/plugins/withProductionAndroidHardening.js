@@ -8,6 +8,16 @@ const {
 const fs = require("node:fs/promises");
 const path = require("node:path");
 
+// Expo finds this class by the name written in the manifest, which R8 cannot
+// see, so release builds lost it. Whenever Android restarted the app in the
+// background (after an update, or after freeing memory) the first position then
+// crashed it, again and again, and nothing was recorded until it was opened.
+const KEEP_RULES = `
+# Harrington: loaded by name when Android starts the app in the background.
+-keep class * implements expo.modules.apploader.HeadlessAppLoader { *; }
+-keep interface expo.modules.apploader.HeadlessAppLoader { *; }
+`;
+
 const BLOCKED_PERMISSIONS = new Set([
   "android.permission.SYSTEM_ALERT_WINDOW",
   "android.permission.READ_EXTERNAL_STORAGE",
@@ -19,6 +29,9 @@ const RELIABILITY_PERMISSION = "android.permission.REQUEST_IGNORE_BATTERY_OPTIMI
 const RECOVERY_RECEIVER = ".WorkSessionRecoveryReceiver";
 const UPDATE_RECEIVER = ".AppUpdateReceiver";
 const UPDATE_JOB = ".AppUpdateJobService";
+const PULSE_RECEIVER = ".WorkSessionPulseReceiver";
+const PULSE_SERVICE = ".WorkSessionPulseService";
+const APP_LOADER = "org.unimodules.core.AppLoader#react-native-headless";
 
 module.exports = function withProductionAndroidHardening(config) {
   config = withAndroidManifest(config, (config) => {
@@ -53,6 +66,11 @@ module.exports = function withProductionAndroidHardening(config) {
     application.$["android:allowBackup"] = "false";
     application.receiver = application.receiver || [];
     application.service = application.service || [];
+    // Replaces Expo's loader: see plugins/android/WorkSessionAppLoader.kt.
+    application["meta-data"] = (application["meta-data"] || []).filter((entry) => entry?.$?.["android:name"] !== APP_LOADER);
+    application["meta-data"].push({
+      $: { "android:name": APP_LOADER, "android:value": "com.harrington.field.WorkSessionAppLoader", "tools:replace": "android:value" },
+    });
     if (!application.receiver.some((entry) => entry?.$?.["android:name"] === UPDATE_RECEIVER)) {
       application.receiver.push({
         $: { "android:name": UPDATE_RECEIVER, "android:enabled": "true", "android:exported": "false" },
@@ -63,6 +81,12 @@ module.exports = function withProductionAndroidHardening(config) {
       application.service.push({
         $: { "android:name": UPDATE_JOB, "android:exported": "false", "android:permission": "android.permission.BIND_JOB_SERVICE" },
       });
+    }
+    if (!application.receiver.some((entry) => entry?.$?.["android:name"] === PULSE_RECEIVER)) {
+      application.receiver.push({ $: { "android:name": PULSE_RECEIVER, "android:enabled": "true", "android:exported": "false" } });
+    }
+    if (!application.service.some((entry) => entry?.$?.["android:name"] === PULSE_SERVICE)) {
+      application.service.push({ $: { "android:name": PULSE_SERVICE, "android:exported": "false" } });
     }
     if (!application.receiver.some((entry) => entry?.$?.["android:name"] === RECOVERY_RECEIVER)) {
       application.receiver.push({
@@ -137,7 +161,7 @@ configurations.configureEach {
     // The module lives as a real Kotlin file next to this plugin. It used to be
     // an inline copy here, which drifted from the fixed source: a cloud build
     // (which regenerates android/) silently shipped the old module.
-    for (const file of ["WorkSessionServiceModule.kt", "ResilientHttpClient.kt", "AppUpdate.kt", "LocationOffAlert.kt"]) {
+    for (const file of ["WorkSessionServiceModule.kt", "ResilientHttpClient.kt", "AppUpdate.kt", "LocationOffAlert.kt", "WorkSessionAppLoader.kt"]) {
       await fs.copyFile(path.join(__dirname, "android", file), path.join(sourceDir, file));
     }
     // HTTPS trust: the phone's roots plus the Let's Encrypt roots, which
@@ -209,6 +233,10 @@ class WorkSessionServicePackage : ReactPackage {
 `,
       "utf8",
     );
+
+    const rulesPath = path.join(config.modRequest.platformProjectRoot, "app", "proguard-rules.pro");
+    const rules = await fs.readFile(rulesPath, "utf8");
+    if (!rules.includes("expo.modules.apploader.HeadlessAppLoader")) await fs.writeFile(rulesPath, rules.trimEnd() + "\n" + KEEP_RULES, "utf8");
 
     const applicationPath = path.join(sourceDir, "MainApplication.kt");
     let application = await fs.readFile(applicationPath, "utf8");

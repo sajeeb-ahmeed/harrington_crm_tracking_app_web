@@ -70,7 +70,10 @@ await check("location uploader deletes only acknowledged or terminal events", as
 
 await check("uploader locking and backoff are tracking-session scoped", async () => {
   const source = await read("src/tracking/uploader.ts");
-  assert.match(source, /new Map<string, Promise<FlushResult>>/);
+  assert.match(source, /new Map<string, ReturnType<typeof singleFlight<FlushResult>>>/);
+  // Android freezes timers in the background; an upload must never wait for one.
+  const network = await read("src/api/network.ts");
+  assert.match(network, /if \(attempt > 0 && !canPause\(\)\) break;/);
   assert.match(source, /new Map<string, \{ delayMs: number; nextAttemptAt: number \}>/);
 });
 
@@ -254,14 +257,55 @@ await check("switching the phone's Location off never stops a work session for g
   for (const source of [application, plugin]) assert.match(source, /LocationOffAlert\.install\(this\)/);
 });
 
-await check("v1.5.4 identifies itself consistently and sends release metadata", async () => {
+await check("release builds keep the class that starts the app in the background", async () => {
+  const [plugin, rules] = await Promise.all([read("plugins/withProductionAndroidHardening.js"), read("android/app/proguard-rules.pro")]);
+  for (const source of [plugin, rules]) assert.match(source, /-keep class \* implements expo\.modules\.apploader\.HeadlessAppLoader \{ \*; \}/);
+});
+
+await check("a background start keeps positions flowing when the app is opened", async () => {
+  const [loader, built, plugin, manifest] = await Promise.all([
+    read("plugins/android/WorkSessionAppLoader.kt"),
+    read("android/app/src/main/java/com/harrington/field/WorkSessionAppLoader.kt"),
+    read("plugins/withProductionAndroidHardening.js"),
+    read("android/app/src/main/AndroidManifest.xml"),
+  ]);
+  assert.equal(built, loader);
+  // Expo's loader closed or forgot the running app: positions then queued forever (1.5.6).
+  assert.match(loader, /override fun isRunning\(appScopeKey: String\?\): Boolean = false/);
+  assert.match(loader, /override fun invalidateApp\(appScopeKey: String\?\): Boolean = false/);
+  assert.doesNotMatch(loader, /callback\?\.apply\(false\)/);
+  assert.match(plugin, /"WorkSessionAppLoader\.kt"/);
+  assert.match(plugin, /"android:value": "com\.harrington\.field\.WorkSessionAppLoader", "tools:replace": "android:value"/);
+  assert.match(manifest, /AppLoader#react-native-headless" android:value="com\.harrington\.field\.WorkSessionAppLoader" tools:replace="android:value"/);
+});
+
+await check("a checked-in phone keeps reporting and reminding while Location is off", async () => {
+  const [service, health, alert, plugin, app, home] = await Promise.all([
+    read("src/tracking/service.ts"), read("src/tracking/health.ts"), read("plugins/android/LocationOffAlert.kt"),
+    read("plugins/withProductionAndroidHardening.js"), read("App.tsx"), read("src/screens/HomeScreen.tsx"),
+  ]);
+  assert.match(service, /registerHeadlessTask\("HarringtonWorkSessionPulse"/);
+  assert.match(alert, /HeadlessJsTaskConfig\("HarringtonWorkSessionPulse"/);
+  // Company rule: five reminders, five minutes apart, then the server checks out.
+  assert.match(alert, /REMIND_EVERY_MS = 5 \* 60_000L/);
+  assert.match(alert, /MAX_REMINDERS = 5/);
+  assert.match(health, /locationOffExpired: alerts\?\.locationOffExpired/);
+  assert.match(health, /locationServicesEnabled: permissions\?\.servicesEnabled/);
+  assert.match(health, /notificationsEnabled: alerts\?\.notificationsEnabled/);
+  assert.match(plugin, /WorkSessionPulseReceiver/);
+  assert.match(plugin, /WorkSessionPulseService/);
+  assert.match(app, /<LocationOffGate>/);
+  assert.match(home, /<NotificationAccessCard \/>/);
+});
+
+await check("v1.5.7 identifies itself consistently and sends release metadata", async () => {
   const [env, config, client, auth, consent] = await Promise.all([
     read("src/config/env.ts"), read("app.config.js"), read("src/api/client.ts"), read("src/api/auth.ts"), read("src/screens/ConsentScreen.tsx"),
   ]);
-  assert.match(env, /APP_VERSION:\s*Application\.nativeApplicationVersion \|\| "1\.5\.4"/);
-  assert.match(env, /BUILD_NUMBER:\s*Number\.parseInt\(Application\.nativeBuildVersion \?\? "", 10\) \|\| 28/);
-  assert.match(config, /version:\s*"1\.5\.4"/);
-  assert.match(config, /versionCode:\s*28/);
+  assert.match(env, /APP_VERSION:\s*Application\.nativeApplicationVersion \|\| "1\.5\.7"/);
+  assert.match(env, /BUILD_NUMBER:\s*Number\.parseInt\(Application\.nativeBuildVersion \?\? "", 10\) \|\| 31/);
+  assert.match(config, /version:\s*"1\.5\.7"/);
+  assert.match(config, /versionCode:\s*31/);
   assert.match(config, /buildNumber:\s*"25"/);
   assert.match(client, /X-Harrington-App-Version/);
   assert.match(client, /X-Harrington-Build-Number/);
@@ -464,12 +508,12 @@ await check("native build numbers are deterministic and match the API release me
   ]);
   assert.match(eas, /"appVersionSource": "local"/);
   assert.doesNotMatch(eas, /"autoIncrement": true/);
-  assert.match(env, /BUILD_NUMBER:\s*Number\.parseInt\(Application\.nativeBuildVersion \?\? "", 10\) \|\| 28/);
-  assert.match(config, /versionCode:\s*28/);
+  assert.match(env, /BUILD_NUMBER:\s*Number\.parseInt\(Application\.nativeBuildVersion \?\? "", 10\) \|\| 31/);
+  assert.match(config, /versionCode:\s*31/);
   assert.match(config, /buildNumber:\s*"25"/);
   assert.match(config, /bundleIdentifier:\s*"com\.harrington\.field"/);
-  assert.match(androidGradle, /versionCode 28/);
-  assert.match(androidGradle, /versionName "1\.5\.4"/);
+  assert.match(androidGradle, /versionCode 31/);
+  assert.match(androidGradle, /versionName "1\.5\.7"/);
 });
 
 await check("Expo SDK 57 dependencies use the tested compatibility matrix", async () => {

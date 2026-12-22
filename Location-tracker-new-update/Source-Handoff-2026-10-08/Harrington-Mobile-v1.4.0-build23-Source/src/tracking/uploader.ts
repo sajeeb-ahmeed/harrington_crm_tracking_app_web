@@ -2,9 +2,11 @@ import { api, userFacingError } from "../api/client";
 import { ENV } from "../config/env";
 import { useAppStore } from "../state/store";
 import { DevicePreferences } from "../auth/session";
+import { singleFlight } from "../api/singleFlight";
 import { Queue } from "./queue";
 
-const flushing = new Map<string, Promise<FlushResult>>();
+const FLUSH_MAX_AGE_MS = 3 * 60_000;
+const flights = new Map<string, ReturnType<typeof singleFlight<FlushResult>>>();
 const backoff = new Map<string, { delayMs: number; nextAttemptAt: number }>();
 let cachedDeviceId: string | null = null;
 
@@ -187,11 +189,7 @@ async function executeFlush(trackingSessionId: string, force: boolean): Promise<
 }
 
 export async function flush(trackingSessionId: string, options: { force?: boolean } = {}) {
-  const existing = flushing.get(trackingSessionId);
-  if (existing) return existing;
-  const pending = executeFlush(trackingSessionId, options.force === true).finally(() => {
-    flushing.delete(trackingSessionId);
-  });
-  flushing.set(trackingSessionId, pending);
-  return pending;
+  let flight = flights.get(trackingSessionId);
+  if (!flight) flights.set(trackingSessionId, flight = singleFlight<FlushResult>(FLUSH_MAX_AGE_MS));
+  return flight(() => executeFlush(trackingSessionId, options.force === true));
 }

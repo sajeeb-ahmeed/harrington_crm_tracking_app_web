@@ -13,10 +13,11 @@
 // `hvps` unless HARRINGTON_SSH_HOST says otherwise.
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { inflateRawSync } from "node:zlib";
 
 const SSH = process.env.HARRINGTON_SSH_HOST || "hvps";
 const DATABASE = process.env.HARRINGTON_DB_CONTAINER || "8xahqiighuaop3pzuaafjwer";
@@ -50,6 +51,24 @@ function liveRelease() {
   return fetch(`${SITE}/api/mobile/release`, { headers: { "X-Harrington-Build-Number": String(versionCode) } })
     .then((response) => response.json());
 }
+/** The classes*.dex files of an APK, or the file `only` when given. */
+function classNames(apk, only) {
+  const files = [];
+  const end = apk.lastIndexOf(Buffer.from("504b0506", "hex"));
+  let at = apk.readUInt32LE(end + 16);
+  for (let index = apk.readUInt16LE(end + 10); index > 0; index -= 1) {
+    const nameLength = apk.readUInt16LE(at + 28);
+    const name = apk.toString("utf8", at + 46, at + 46 + nameLength);
+    if (only ? name === only : /^classes\d*\.dex$/.test(name)) {
+      const header = apk.readUInt32LE(at + 42);
+      const start = header + 30 + apk.readUInt16LE(header + 26) + apk.readUInt16LE(header + 28);
+      const data = apk.subarray(start, start + apk.readUInt32LE(at + 20));
+      files.push(apk.readUInt16LE(at + 10) === 0 ? data : inflateRawSync(data));
+    }
+    at += 46 + nameLength + apk.readUInt16LE(at + 30) + apk.readUInt16LE(at + 32);
+  }
+  return files;
+}
 function newer(left, right) {
   const a = left.split(".").map(Number);
   const b = right.split(".").map(Number);
@@ -67,6 +86,12 @@ if (!newer(version, before.policy.currentAppVersion)) {
 }
 
 step("Checking the source");
+// Without this file the app installs and runs, but no push message ever arrives.
+const firebase = path.join(root, "google-services.json");
+if (!existsSync(firebase)) fail("google-services.json is missing. Download it from the Firebase project settings.");
+if (!JSON.parse(readFileSync(firebase, "utf8")).client.some((item) => item.client_info.android_client_info.package_name === PACKAGE)) {
+  fail(`google-services.json is not for ${PACKAGE}.`);
+}
 try {
   run(process.execPath, ["scripts/production-source-audit.mjs"]);
 } catch (error) {
@@ -97,6 +122,13 @@ try {
   const sha256 = createHash("sha256").update(bytes).digest("hex");
   if (bytes.length < 10_000_000 || bytes.subarray(0, 2).toString() !== "PK") fail("the downloaded file is not an APK.");
   console.log(`${(bytes.length / 1e6).toFixed(1)} MB, sha256 ${sha256.slice(0, 16)}…`);
+  // Without this class every background restart crashes the app (1.5.5 and older).
+  // Our loader must be in the APK and named in its manifest. Without it a
+  // background restart crashes (1.5.5) or positions stop once the app is opened (1.5.6).
+  const loader = "com.harrington.field.WorkSessionAppLoader";
+  if (!classNames(bytes).some((dex) => dex.includes(loader.replaceAll(".", "/")))) fail("the build lost WorkSessionAppLoader. Check the keep rules in plugins/withProductionAndroidHardening.js.");
+  const manifest = classNames(bytes, "AndroidManifest.xml")[0] ?? Buffer.alloc(0);
+  if (![Buffer.from(loader, "utf16le"), Buffer.from(loader, "utf8")].some((name) => manifest.includes(name))) fail("the manifest does not name WorkSessionAppLoader as the background loader.");
   if (dryRun) { console.log(`\nDry run: ${PACKAGE} ${version} is ready to publish.`); process.exit(0); }
 
   step("Uploading to your server");

@@ -34,6 +34,8 @@ type ReliabilityModule = {
   setWorkSessionState?: (active: boolean, trackingSessionId: string | null) => Promise<boolean>;
   recordComplianceIncident?: (reason: string) => Promise<boolean>;
   acknowledgeProcessExit?: (timestamp: number) => Promise<boolean>;
+  getAlertStatus?: () => Promise<{ notificationsEnabled: boolean; locationOffSince: number; locationOffReminders: number; locationOffExpired: boolean }>;
+  openNotificationSettings?: () => Promise<boolean>;
 };
 
 const module = () => NativeModules.HarringtonWorkSessionService as ReliabilityModule | undefined;
@@ -65,6 +67,34 @@ export async function getNativeReliabilityEvidence(): Promise<NativeReliabilityE
   } catch {
     return supportedFallback();
   }
+}
+
+export type AlertStatus = {
+  notificationsEnabled: boolean;
+  locationOffSince: string | null;
+  locationOffReminders: number;
+  locationOffExpired: boolean;
+};
+
+/** Whether Android lets this app show alerts, and how far the Location-off reminders are. Null where the phone cannot say. */
+export async function getAlertStatus(): Promise<AlertStatus | null> {
+  if (Platform.OS !== "android") return null;
+  try {
+    const status = await module()?.getAlertStatus?.();
+    if (!status) return null;
+    return {
+      notificationsEnabled: status.notificationsEnabled,
+      locationOffSince: status.locationOffSince > 0 ? new Date(status.locationOffSince).toISOString() : null,
+      locationOffReminders: status.locationOffReminders ?? 0,
+      locationOffExpired: status.locationOffExpired === true,
+    };
+  } catch {
+    return null;
+  }
+}
+
+export async function openNotificationSettings(): Promise<void> {
+  await module()?.openNotificationSettings?.().catch(() => false);
 }
 
 let batteryPromptShownAt = 0;

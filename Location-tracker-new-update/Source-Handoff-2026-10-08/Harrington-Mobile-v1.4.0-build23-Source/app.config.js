@@ -1,9 +1,16 @@
+const fs = require("node:fs");
+const path = require("node:path");
+
+// Firebase identity for push notifications. Kept out of Git; the release
+// script refuses to publish a build without it.
+const googleServicesFile = path.join(__dirname, "google-services.json");
+
 /** @type {import('expo/config').ExpoConfig} */
 const baseConfig = {
   name: "Harrington Field",
   slug: "harrington-field",
   owner: "mohamedsajib",
-  version: "1.5.4",
+  version: "1.5.7",
   orientation: "portrait",
   scheme: "harrington-field",
   userInterfaceStyle: "light",
@@ -24,8 +31,9 @@ const baseConfig = {
   },
   android: {
     package: "com.harrington.field",
-    versionCode: 28,
+    versionCode: 31,
     allowBackup: false,
+    ...(fs.existsSync(googleServicesFile) ? { googleServicesFile: "./google-services.json" } : {}),
     adaptiveIcon: {
       foregroundImage: "./assets/adaptive-icon.png",
       backgroundColor: "#F4F7F5",

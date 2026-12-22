@@ -16,6 +16,9 @@ function load(file, imports = {}, globals = {}) {
   return exports;
 }
 
+const foreground = { 'react-native': { AppState: { currentState: 'active' } } };
+const background = { 'react-native': { AppState: { currentState: 'background' } } };
+
 test('network recovery triggers once on reconnect/handover and respects logout', async () => {
   let listener;
   let allowed = true;
@@ -77,7 +80,7 @@ test('token rotation preserves calling socket subscribers', () => {
 });
 
 test('sign-in network notice does not falsely refer to attendance or offline saves', () => {
-  const network = load('src/api/network.ts', {}, { Error });
+  const network = load('src/api/network.ts', foreground, { Error });
   const { userFacingError } = load('src/api/client.ts', {
     '../auth/session': {}, '../config/env': {}, './auth': {}, './network': network, './clock': { observeServerDate() {} },
     '../telemetry/performance': {},
@@ -88,7 +91,7 @@ test('sign-in network notice does not falsely refer to attendance or offline sav
 });
 
 test('Android connection drops are friendly messages and retried, never raw Java errors', async () => {
-  const network = load('src/api/network.ts', {}, { Error });
+  const network = load('src/api/network.ts', foreground, { Error });
   const { userFacingError } = load('src/api/client.ts', {
     '../auth/session': {}, '../config/env': {}, './auth': {}, './network': network, './clock': { observeServerDate() {} },
     '../telemetry/performance': {},
@@ -104,7 +107,7 @@ test('Android connection drops are friendly messages and retried, never raw Java
     assert.match(message, /internet connection/i, raw);
   }
   let calls = 0;
-  const retrying = load('src/api/network.ts', {}, {
+  const retrying = load('src/api/network.ts', foreground, {
     fetch: async () => { calls += 1; if (calls < 3) throw new Error('fetch failed: java.io.IOException: unexpected end of stream'); return new Response('{}'); },
   });
   const result = await retrying.fetchWithDnsRecovery('https://example.test', { method: 'POST', body: '{}' }, { retryTransient: true, retryDelaysMs: [0, 0, 0] });
@@ -114,7 +117,7 @@ test('Android connection drops are friendly messages and retried, never raw Java
 
 test('gateway failures retry even when delay values repeat', async () => {
   let calls = 0;
-  const { fetchWithDnsRecovery } = load('src/api/network.ts', {}, {
+  const { fetchWithDnsRecovery } = load('src/api/network.ts', foreground, {
     fetch: async () => new Response('{}', { status: ++calls < 3 ? 503 : 200 }),
   });
   const result = await fetchWithDnsRecovery('https://example.test', {}, { retryTransient: true, retryDelaysMs: [0, 0, 0] });
@@ -125,7 +128,7 @@ test('gateway failures retry even when delay values repeat', async () => {
 for (const message of ['fetch failed: Fetch request has been canceled', 'stream was reset: REFUSED_STREAM', 'java.io.IOException: Required SETTINGS preface not received']) {
   test(`native transport recovery: ${message}`, async () => {
     let calls = 0;
-    const { fetchWithDnsRecovery } = load('src/api/network.ts', {}, {
+    const { fetchWithDnsRecovery } = load('src/api/network.ts', foreground, {
       fetch: async () => { if (++calls === 1) throw new Error(message); return new Response('{}'); },
     });
     assert.equal((await fetchWithDnsRecovery('https://example.test', {}, { retryTransient: true, retryDelaysMs: [0, 0] })).status, 200);
@@ -157,7 +160,7 @@ test('stalled native upload aborts and returns control without replaying upload'
 for (const status of [401, 403, 409, 429]) {
   test(`HTTP ${status} is returned without retry amplification`, async () => {
     let calls = 0;
-    const { fetchWithDnsRecovery } = load('src/api/network.ts', {}, {
+    const { fetchWithDnsRecovery } = load('src/api/network.ts', foreground, {
       fetch: async () => { calls++; return new Response('{}', { status }); },
     });
     assert.equal((await fetchWithDnsRecovery('https://example.test', {}, { retryTransient: true, retryDelaysMs: [0, 0] })).status, status);
@@ -168,7 +171,7 @@ for (const status of [401, 403, 409, 429]) {
 test('caller cancellation aborts the in-flight request without retrying', async () => {
   let calls = 0;
   const controller = new AbortController();
-  const { fetchWithDnsRecovery } = load('src/api/network.ts', {}, {
+  const { fetchWithDnsRecovery } = load('src/api/network.ts', foreground, {
     fetch: (_, init) => new Promise((resolve, reject) => {
       calls++;
       init.signal.addEventListener('abort', () => reject(new Error('aborted')));
@@ -181,7 +184,7 @@ test('caller cancellation aborts the in-flight request without retrying', async 
 
 test('connection failures recover with the identical idempotent request body', async () => {
   const bodies = [];
-  const { fetchWithDnsRecovery } = load('src/api/network.ts', {}, {
+  const { fetchWithDnsRecovery } = load('src/api/network.ts', foreground, {
     fetch: async (_, init) => {
       bodies.push(init.body);
       if (bodies.length === 1) throw new Error('Network request failed');
@@ -237,4 +240,47 @@ test('OTA downloads but does not reload during authenticated work', async () => 
   await applyAvailableUpdate({ force: true });
   assert.equal(downloads, 1);
   assert.equal(reloads, 0);
+});
+
+// Android freezes JavaScript timers in the background, so a pause never ends.
+const frozenTimers = { setTimeout: () => 0, clearTimeout: () => undefined };
+const settled = (promise) => Promise.race([
+  promise.then((value) => ({ value }), (error) => ({ error })),
+  new Promise((resolve) => { setTimeout(() => resolve('STUCK'), 200); }),
+]);
+
+test('a signal drop in the background fails at once instead of waiting for a frozen timer', async () => {
+  for (const [options, message] of [
+    [{}, 'fetch failed: java.net.UnknownHostException: Unable to resolve host "marketing.harrington.international"'],
+    [{ retryTransient: true }, 'fetch failed: java.net.SocketException: Software caused connection abort'],
+  ]) {
+    let calls = 0;
+    const { fetchWithDnsRecovery } = load('src/api/network.ts', background, { ...frozenTimers, fetch: async () => { calls += 1; throw new Error(message); } });
+    const result = await settled(fetchWithDnsRecovery('https://example.test', {}, options));
+    assert.notEqual(result, 'STUCK');
+    assert.match(result.error.message, /fetch failed/);
+    assert.equal(calls, 1);
+  }
+});
+
+test('a busy server in the background gives its answer instead of an empty error', async () => {
+  const { fetchWithDnsRecovery } = load('src/api/network.ts', background, { ...frozenTimers, fetch: async () => new Response('{}', { status: 503 }) });
+  const result = await settled(fetchWithDnsRecovery('https://example.test', {}, { retryTransient: true }));
+  assert.equal(result.value.status, 503);
+});
+
+test('an operation that never returns is replaced after its time limit', async () => {
+  let clock = 0;
+  let starts = 0;
+  const { singleFlight } = load('src/api/singleFlight.ts');
+  const flight = singleFlight(180_000, () => clock);
+  const stuck = flight(() => { starts += 1; return new Promise(() => undefined); });
+  clock = 60_000;
+  assert.equal(flight(() => { starts += 1; return Promise.resolve(); }), stuck);
+  clock = 181_000;
+  await flight(async () => { starts += 1; });
+  assert.equal(starts, 2);
+  // Finished work is not reused.
+  await flight(async () => { starts += 1; });
+  assert.equal(starts, 3);
 });

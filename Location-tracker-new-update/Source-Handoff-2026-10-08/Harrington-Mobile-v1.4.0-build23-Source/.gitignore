@@ -18,3 +18,4 @@ modules/**/android/build/
 *.p8
 *.p12
 *.mobileprovision
+google-services.json

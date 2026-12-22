@@ -21,6 +21,7 @@ import { DevicePreferences } from "../auth/session";
 import { AppUpdateCard } from "../components/AppUpdateCard";
 import { AuthenticatedImage } from "../components/AuthenticatedImage";
 import { FieldBottomNav } from "../components/FieldBottomNav";
+import { NotificationAccessCard } from "../components/NotificationAccessCard";
 import { SyncStatus } from "../components/SyncStatus";
 import { TrackingReliabilityCard } from "../components/TrackingReliabilityCard";
 import type { RootStackParamList } from "../navigation";
@@ -31,6 +32,7 @@ import { ensureLocationServicesOn, getCheckPoint, getTrackingPermissions, reques
 import { getAttendanceState } from "../tracking/policy";
 import { requestBatteryReliability } from "../tracking/nativeReliability";
 import { Queue } from "../tracking/queue";
+import { requestNotificationPermission } from "../notifications/service";
 import { fonts } from "../theme/typography";
 import {
   activateTrackingAfterCheckIn,
@@ -329,7 +331,10 @@ export function HomeScreen() {
           : "Check-in complete. Your location is now being shared.");
       void activateTrackingAfterCheckIn({ ...checkInResult.tracking, status: "ACTIVE" })
         .then(() => reconcileTracking())
-        .catch(() => reconcileTracking());
+        .catch(() => reconcileTracking())
+        // Asked after check-in so it can never hold one up. Without it Android
+        // hides every reminder that Location is off.
+        .finally(() => void requestNotificationPermission().catch(() => false));
       // The server has already committed the attendance session. Native
       // service reconciliation continues separately so UI responsiveness is
       // not tied to several follow-up API calls on a slow mobile network.
@@ -474,6 +479,7 @@ export function HomeScreen() {
             ) : null}
             {state.attendanceRecoveryRequired ? <View style={styles.notice}><Text style={styles.noticeText}>You are checked in on another phone. Check in here to continue on this phone — the other phone will be checked out automatically.</Text></View> : null}
             {message && message !== displayTrackingError ? <View style={styles.notice}><Text style={styles.noticeText}>{message}</Text></View> : null}
+            <NotificationAccessCard />
             <SyncStatus compact />
             <AppUpdateCard />
             <TrackingReliabilityCard visible={checkedIn} />
