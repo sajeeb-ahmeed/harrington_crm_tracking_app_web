@@ -236,10 +236,37 @@ test('OTA downloads but does not reload during authenticated work', async () => 
       fetchUpdateAsync: async () => { downloads++; return { isNew: true }; },
       reloadAsync: async () => { reloads++; } },
     '../state/store': { useAppStore: { getState: () => ({ authenticated: true, bootstrapped: true }) } },
+    'react-native': { AppState: { currentState: 'active' } },
   }, { __DEV__: false });
   await applyAvailableUpdate({ force: true });
   assert.equal(downloads, 1);
   assert.equal(reloads, 0);
+});
+
+// The update screen must disappear even when Android's JavaScript timers are
+// frozen and the update service never answers.
+test('update screen never stays up when timers are frozen and the check never answers', async () => {
+  let now = 1_000_000;
+  const RealDate = Date;
+  const FakeDate = class extends RealDate { static now() { return now; } };
+  const updater = load('src/updates/automaticUpdates.ts', {
+    'expo-updates': { isEnabled: true, checkForUpdateAsync: () => new Promise(() => {}),
+      fetchUpdateAsync: async () => ({ isNew: false }), reloadAsync: async () => {} },
+    '../state/store': { useAppStore: { getState: () => ({}) } },
+    'react-native': { AppState: { currentState: 'active' } },
+  }, { __DEV__: false, Date: FakeDate, setTimeout: () => 0, clearTimeout: () => undefined });
+  void updater.runVisibleUpdate();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(updater.getVisibleUpdatePhase(), 'checking');
+  now += 8_001;
+  assert.equal(updater.getVisibleUpdatePhase(), 'idle');
+  // "Continue" hides it at once, with no timer involved.
+  now += 200_000;
+  void updater.runVisibleUpdate();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(updater.getVisibleUpdatePhase(), 'checking');
+  updater.dismissVisibleUpdate();
+  assert.equal(updater.getVisibleUpdatePhase(), 'idle');
 });
 
 // Android freezes JavaScript timers in the background, so a pause never ends.

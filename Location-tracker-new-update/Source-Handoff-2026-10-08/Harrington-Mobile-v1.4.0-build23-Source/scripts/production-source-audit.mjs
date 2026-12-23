@@ -145,7 +145,11 @@ await check("OTA updates are checked, downloaded and applied without employee ac
   assert.match(app, /<UpdateOverlay \/>/);
   assert.match(app, /AppState\.addEventListener/);
   assert.match(updater, /VISIBLE_CHECK_TIMEOUT_MS = 4_000/);
-  assert.match(updater, /restartIsSafe\(\)/);
+  assert.match(updater, /restartIsSafe\(runId\)/);
+  // The update screen can never stay up: every phase has a limit, and
+  // "Continue" always opens the app.
+  assert.match(updater, /VISIBLE_PHASE_LIMIT_MS/);
+  assert.match(updater, /export function dismissVisibleUpdate/);
   assert.match(updater, /Updates\.checkForUpdateAsync\(\)/);
   assert.match(updater, /Updates\.fetchUpdateAsync\(\)/);
   assert.match(updater, /Updates\.reloadAsync\(\)/);

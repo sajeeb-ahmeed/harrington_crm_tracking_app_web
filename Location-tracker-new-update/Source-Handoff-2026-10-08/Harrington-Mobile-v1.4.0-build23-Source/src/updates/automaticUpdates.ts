@@ -1,4 +1,5 @@
 import * as Updates from "expo-updates";
+import { AppState } from "react-native";
 import { useAppStore } from "../state/store";
 
 const RETRY_DELAYS_MS = [0, 5_000, 20_000] as const;
@@ -67,26 +68,54 @@ export type VisibleUpdatePhase = "idle" | "checking" | "downloading" | "applying
 const VISIBLE_CHECK_TIMEOUT_MS = 4_000;
 const VISIBLE_DOWNLOAD_TIMEOUT_MS = 60_000;
 const APPLYING_PAUSE_MS = 700;
+/** Longest each phase may cover the app, whatever happens underneath. */
+export const VISIBLE_PHASE_LIMIT_MS: Record<Exclude<VisibleUpdatePhase, "idle">, number> = {
+  checking: 8_000,
+  downloading: 65_000,
+  applying: 6_000,
+};
 /** Back from the background after this long: check again, visibly. */
 export const VISIBLE_RESUME_AFTER_MS = 15 * 60_000;
 
 let visiblePhase: VisibleUpdatePhase = "idle";
+let visiblePhaseSince = 0;
 let visibleRun: Promise<void> | null = null;
+let visibleRunStartedAt = 0;
+let visibleRunId = 0;
+let dismissedRunId = -1;
 let callActive = false;
-const phaseListeners = new Set<(phase: VisibleUpdatePhase) => void>();
+const phaseListeners = new Set<() => void>();
 
-function setVisiblePhase(phase: VisibleUpdatePhase) {
+function setVisiblePhase(phase: VisibleUpdatePhase, runId: number) {
+  // A run that was dismissed or replaced never shows itself again.
+  if (runId !== visibleRunId || runId === dismissedRunId) return;
   visiblePhase = phase;
-  for (const listener of phaseListeners) listener(phase);
+  visiblePhaseSince = Date.now();
+  for (const listener of phaseListeners) listener();
 }
 
-export function getVisibleUpdatePhase() {
+function hideVisiblePhase() {
+  visiblePhase = "idle";
+  visiblePhaseSince = Date.now();
+  for (const listener of phaseListeners) listener();
+}
+
+/** The phase to show now. A phase past its limit counts as over. */
+export function getVisibleUpdatePhase(): VisibleUpdatePhase {
+  if (visiblePhase === "idle") return "idle";
+  if (Date.now() - visiblePhaseSince > VISIBLE_PHASE_LIMIT_MS[visiblePhase]) return "idle";
   return visiblePhase;
 }
 
-export function subscribeVisibleUpdatePhase(listener: (phase: VisibleUpdatePhase) => void) {
+export function subscribeVisibleUpdatePhase(listener: () => void) {
   phaseListeners.add(listener);
   return () => { phaseListeners.delete(listener); };
+}
+
+/** "Continue" on the update screen: hide it now. A download finishes quietly and starts at the next open. */
+export function dismissVisibleUpdate() {
+  dismissedRunId = visibleRunId;
+  hideVisiblePhase();
 }
 
 /** CallProvider reports calls here: the app is never restarted during one. */
@@ -94,9 +123,11 @@ export function setUpdateCallActive(active: boolean) {
   callActive = active;
 }
 
-function restartIsSafe() {
+function restartIsSafe(runId: number) {
   const state = useAppStore.getState();
-  return !callActive && !state.pendingCheckout && !state.mutationSyncing;
+  return runId === visibleRunId && runId !== dismissedRunId
+    && AppState.currentState === "active"
+    && !callActive && !state.pendingCheckout && !state.mutationSyncing;
 }
 
 function within<T>(promise: Promise<T>, milliseconds: number): Promise<T | null> {
@@ -109,33 +140,42 @@ function within<T>(promise: Promise<T>, milliseconds: number): Promise<T | null>
   });
 }
 
-async function visibleCheckFetchAndReload() {
+async function visibleCheckFetchAndReload(runId: number) {
   if (__DEV__ || !Updates.isEnabled) return;
-  // A quiet background check may be running; let it finish first.
-  if (activeCheck) await activeCheck.catch(() => undefined);
-  setVisiblePhase("checking");
+  // A quiet background check may be running; wait for it only briefly.
+  if (activeCheck) await within(activeCheck, 3_000);
+  setVisiblePhase("checking", runId);
   const check = await within(Updates.checkForUpdateAsync(), VISIBLE_CHECK_TIMEOUT_MS);
   lastCheckAt = Date.now();
   if (!check?.isAvailable) return;
-  setVisiblePhase("downloading");
+  setVisiblePhase("downloading", runId);
   // On timeout the download keeps going; the update then starts at the next open.
   const fetched = await within(Updates.fetchUpdateAsync(), VISIBLE_DOWNLOAD_TIMEOUT_MS);
-  if (!fetched?.isNew || !restartIsSafe()) return;
-  setVisiblePhase("applying");
+  if (!fetched?.isNew || !restartIsSafe(runId)) return;
+  setVisiblePhase("applying", runId);
   await wait(APPLYING_PAUSE_MS);
-  if (!restartIsSafe()) return;
+  if (!restartIsSafe(runId)) return;
   await Updates.reloadAsync();
 }
 
-/** Shows the update screen while it runs. Safe to call repeatedly. */
+/**
+ * Shows the update screen while it runs. Safe to call repeatedly. Runs only
+ * while the app is on screen; a run older than its limits is abandoned and a
+ * fresh one starts, so the screen can never stay up.
+ */
 export function runVisibleUpdate(): Promise<void> {
-  if (!visibleRun) {
-    visibleRun = visibleCheckFetchAndReload()
-      .catch(() => undefined)
-      .finally(() => {
-        visibleRun = null;
-        setVisiblePhase("idle");
-      });
-  }
-  return visibleRun;
+  if (AppState.currentState !== "active") return Promise.resolve();
+  const limit = VISIBLE_PHASE_LIMIT_MS.checking + VISIBLE_PHASE_LIMIT_MS.downloading + VISIBLE_PHASE_LIMIT_MS.applying + 3_000;
+  if (visibleRun && Date.now() - visibleRunStartedAt < limit) return visibleRun;
+  const runId = ++visibleRunId;
+  visibleRunStartedAt = Date.now();
+  const run = visibleCheckFetchAndReload(runId)
+    .catch(() => undefined)
+    .finally(() => {
+      if (runId !== visibleRunId) return;
+      visibleRun = null;
+      hideVisiblePhase();
+    });
+  visibleRun = run;
+  return run;
 }

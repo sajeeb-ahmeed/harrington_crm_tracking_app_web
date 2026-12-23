@@ -1,23 +1,36 @@
-import { useEffect, useState } from "react";
-import { ActivityIndicator, Image, StyleSheet, Text, View } from "react-native";
+import { useEffect, useState, useSyncExternalStore } from "react";
+import { ActivityIndicator, AppState, Image, Pressable, StyleSheet, Text, View } from "react-native";
 import * as Updates from "expo-updates";
 import { colors } from "./ui";
 import { fonts } from "../theme/typography";
 import {
+  dismissVisibleUpdate,
   getVisibleUpdatePhase,
   subscribeVisibleUpdatePhase,
-  type VisibleUpdatePhase,
 } from "../updates/automaticUpdates";
 
 /**
  * Covers the app while an update is checked for, downloaded (0-100%) and
- * started. It renders nothing the rest of the time.
+ * started. It renders nothing the rest of the time. Each phase has a time
+ * limit and "Continue" always opens the app, so the screen can never stay up.
  */
 export function UpdateOverlay() {
-  const [phase, setPhase] = useState<VisibleUpdatePhase>(getVisibleUpdatePhase());
+  // Reads the phase on every render, so a change can never be missed.
+  const phase = useSyncExternalStore(subscribeVisibleUpdatePhase, getVisibleUpdatePhase);
   const { downloadProgress } = Updates.useUpdates();
+  const [, setTick] = useState(0);
 
-  useEffect(() => subscribeVisibleUpdatePhase(setPhase), []);
+  // Re-check once a second while shown, and on return to the app: a phase past
+  // its limit then disappears even if nothing else happens.
+  useEffect(() => {
+    if (phase === "idle") return;
+    const timer = setInterval(() => setTick((value) => value + 1), 1_000);
+    const subscription = AppState.addEventListener("change", () => setTick((value) => value + 1));
+    return () => {
+      clearInterval(timer);
+      subscription.remove();
+    };
+  }, [phase]);
 
   if (phase === "idle") return null;
 
@@ -43,6 +56,11 @@ export function UpdateOverlay() {
           <View style={[styles.fill, { width: `${phase === "applying" ? 100 : percent}%` }]} />
         </View>
       )}
+      {phase === "applying" ? null : (
+        <Pressable accessibilityRole="button" hitSlop={12} onPress={dismissVisibleUpdate} style={({ pressed }) => [styles.skip, pressed && styles.pressed]}>
+          <Text style={styles.skipText}>Continue</Text>
+        </Pressable>
+      )}
     </View>
   );
 }
@@ -65,4 +83,7 @@ const styles = StyleSheet.create({
   label: { color: colors.ink, fontFamily: fonts.semibold, fontSize: 14, marginTop: 16 },
   track: { backgroundColor: colors.line, borderRadius: 4, height: 8, marginTop: 14, maxWidth: 280, overflow: "hidden", width: "80%" },
   fill: { backgroundColor: colors.green, borderRadius: 4, height: 8 },
+  skip: { marginTop: 28, paddingHorizontal: 18, paddingVertical: 10 },
+  skipText: { color: colors.muted, fontFamily: fonts.medium, fontSize: 13 },
+  pressed: { opacity: 0.6 },
 });
