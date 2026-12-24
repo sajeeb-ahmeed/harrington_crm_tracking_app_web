@@ -5,19 +5,19 @@ import { fonts } from "../theme/typography";
 import { useAppStore } from "../state/store";
 import { downloadUpdate, hasNativeUpdater, installUpdate, refreshUpdateStatus, useAppUpdate } from "../updates/appUpdate";
 
-/** Offers a newer app version. `required` is the full-screen gate for a refused version. */
-export function AppUpdateCard({ required = false }: { required?: boolean }) {
-  return hasNativeUpdater() ? <AutomaticUpdateCard required={required} /> : <BrowserUpdateCard required={required} />;
+/** Offers a newer app version. `required` is the full-screen gate for a refused version; `inset` only fits it inside another card. */
+export function AppUpdateCard({ required = false, inset = false }: { required?: boolean; inset?: boolean }) {
+  return hasNativeUpdater() ? <AutomaticUpdateCard inset={inset} required={required} /> : <BrowserUpdateCard inset={inset} required={required} />;
 }
 
 /** Builds before 1.5.3 cannot install an update themselves: one last time through the browser. */
-function BrowserUpdateCard({ required }: { required: boolean }) {
+function BrowserUpdateCard({ required, inset }: { required: boolean; inset: boolean }) {
   const offer = useAppUpdate((state) => state.offer);
   const checkedIn = useAppStore((state) => state.attendanceCheckedIn);
   if (!offer) return null;
   const blocked = checkedIn && !required;
   return (
-    <View style={[styles.card, required && styles.cardRequired]}>
+    <View style={[styles.card, (required || inset) && styles.cardRequired]}>
       <View style={styles.titleRow}>
         <Feather color="#D8B26A" name="download" size={15} />
         <Text style={styles.title}>New version {offer.version}</Text>
@@ -37,7 +37,7 @@ function BrowserUpdateCard({ required }: { required: boolean }) {
   );
 }
 
-function AutomaticUpdateCard({ required }: { required: boolean }) {
+function AutomaticUpdateCard({ required, inset }: { required: boolean; inset: boolean }) {
   const offer = useAppUpdate((state) => state.offer);
   const status = useAppUpdate((state) => state.status);
   const [busy, setBusy] = useState(false);
@@ -92,7 +92,7 @@ function AutomaticUpdateCard({ required }: { required: boolean }) {
       : { label: status.state === "FAILED" ? "Try again" : "Download now", press: () => downloadUpdate(true) };
 
   return (
-    <View style={[styles.card, required && styles.cardRequired]}>
+    <View style={[styles.card, (required || inset) && styles.cardRequired]}>
       <View style={styles.titleRow}>
         <Feather color="#D8B26A" name="download" size={15} />
         <Text style={styles.title}>New version {offer.version}</Text>

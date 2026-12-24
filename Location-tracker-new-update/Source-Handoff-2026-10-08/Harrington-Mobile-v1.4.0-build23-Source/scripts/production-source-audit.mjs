@@ -156,6 +156,17 @@ await check("OTA updates are checked, downloaded and applied without employee ac
   assert.match(updater, /RETRY_DELAYS_MS/);
 });
 
+await check("Profile shows the installed version and can update or install from there", async () => {
+  const [profile, card] = await Promise.all([
+    read("src/screens/ProfileScreen.tsx"),
+    read("src/components/AppVersionCard.tsx"),
+  ]);
+  assert.match(profile, /<AppVersionCard \/>/);
+  assert.match(card, /ENV\.APP_VERSION/);
+  assert.match(card, /runVisibleUpdate\(\)/);
+  assert.match(card, /<AppUpdateCard inset \/>/);
+});
+
 await check("a silent server wake restarts stopped tracking and sends queued positions", async () => {
   const [task, service] = await Promise.all([
     read("src/calls/backgroundIncomingCall.ts"),

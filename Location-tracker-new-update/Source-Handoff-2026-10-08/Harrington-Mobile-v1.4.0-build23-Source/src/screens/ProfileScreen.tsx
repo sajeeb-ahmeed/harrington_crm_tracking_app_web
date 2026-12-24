@@ -8,6 +8,7 @@ import { logout } from "../api/auth";
 import { ApiError, apiJson, userFacingError } from "../api/client";
 import { prepareImageForUpload, uploadNativeBinaryFileJson, type NativeUploadFile } from "../api/uploads";
 import { Session } from "../auth/session";
+import { AppVersionCard } from "../components/AppVersionCard";
 import { AuthenticatedImage } from "../components/AuthenticatedImage";
 import { BrandHeader, Card, DevelopmentCredit, FieldRow, Notice, PrimaryButton, Screen, colors, sharedStyles } from "../components/ui";
 import { FieldBottomNav } from "../components/FieldBottomNav";
@@ -293,6 +294,8 @@ export function ProfileScreen() {
             <FieldRow label="Work email" value={profile.email} />
             <FieldRow label="Access role" value={profile.role.replaceAll("_", " ")} last />
           </Card>
+
+          <AppVersionCard />
 
           <Card title="Personal details">
             <ProfileField label="Full name" value={draft.name} onChangeText={(value) => update("name", value)} />

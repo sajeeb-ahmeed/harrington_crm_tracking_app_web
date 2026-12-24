@@ -79,7 +79,7 @@ export const VISIBLE_RESUME_AFTER_MS = 15 * 60_000;
 
 let visiblePhase: VisibleUpdatePhase = "idle";
 let visiblePhaseSince = 0;
-let visibleRun: Promise<void> | null = null;
+let visibleRun: Promise<VisibleUpdateResult> | null = null;
 let visibleRunStartedAt = 0;
 let visibleRunId = 0;
 let dismissedRunId = -1;
@@ -140,22 +140,35 @@ function within<T>(promise: Promise<T>, milliseconds: number): Promise<T | null>
   });
 }
 
-async function visibleCheckFetchAndReload(runId: number) {
-  if (__DEV__ || !Updates.isEnabled) return;
+/** CURRENT: nothing newer. LATER: a newer update starts at the next open. UNREACHABLE: no answer. */
+export type VisibleUpdateResult = "CURRENT" | "LATER" | "UNREACHABLE";
+
+async function visibleCheckFetchAndReload(runId: number): Promise<VisibleUpdateResult> {
+  if (__DEV__ || !Updates.isEnabled) return "UNREACHABLE";
   // A quiet background check may be running; wait for it only briefly.
   if (activeCheck) await within(activeCheck, 3_000);
   setVisiblePhase("checking", runId);
   const check = await within(Updates.checkForUpdateAsync(), VISIBLE_CHECK_TIMEOUT_MS);
   lastCheckAt = Date.now();
-  if (!check?.isAvailable) return;
+  if (!check) return "UNREACHABLE";
+  if (!check.isAvailable) return "CURRENT";
   setVisiblePhase("downloading", runId);
   // On timeout the download keeps going; the update then starts at the next open.
   const fetched = await within(Updates.fetchUpdateAsync(), VISIBLE_DOWNLOAD_TIMEOUT_MS);
-  if (!fetched?.isNew || !restartIsSafe(runId)) return;
+  if (!fetched?.isNew || !restartIsSafe(runId)) return "LATER";
   setVisiblePhase("applying", runId);
   await wait(APPLYING_PAUSE_MS);
-  if (!restartIsSafe(runId)) return;
+  if (!restartIsSafe(runId)) return "LATER";
   await Updates.reloadAsync();
+  return "LATER";
+}
+
+/** Starts an update that is already downloaded. False during a call or an unfinished check-out. */
+export async function startDownloadedUpdate(): Promise<boolean> {
+  const state = useAppStore.getState();
+  if (callActive || state.pendingCheckout || state.mutationSyncing) return false;
+  await Updates.reloadAsync();
+  return true;
 }
 
 /**
@@ -163,14 +176,14 @@ async function visibleCheckFetchAndReload(runId: number) {
  * while the app is on screen; a run older than its limits is abandoned and a
  * fresh one starts, so the screen can never stay up.
  */
-export function runVisibleUpdate(): Promise<void> {
-  if (AppState.currentState !== "active") return Promise.resolve();
+export function runVisibleUpdate(): Promise<VisibleUpdateResult> {
+  if (AppState.currentState !== "active") return Promise.resolve("UNREACHABLE");
   const limit = VISIBLE_PHASE_LIMIT_MS.checking + VISIBLE_PHASE_LIMIT_MS.downloading + VISIBLE_PHASE_LIMIT_MS.applying + 3_000;
   if (visibleRun && Date.now() - visibleRunStartedAt < limit) return visibleRun;
   const runId = ++visibleRunId;
   visibleRunStartedAt = Date.now();
   const run = visibleCheckFetchAndReload(runId)
-    .catch(() => undefined)
+    .catch((): VisibleUpdateResult => "UNREACHABLE")
     .finally(() => {
       if (runId !== visibleRunId) return;
       visibleRun = null;
