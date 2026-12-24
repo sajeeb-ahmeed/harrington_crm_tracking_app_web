@@ -78,6 +78,25 @@ export function decideWakePush(input: {
   return { send: true, windowStartAt: windowStartAt ?? input.now, windowCount: windowCount + 1 };
 }
 
+/**
+ * First online update whose wake handler keeps location running. The update
+ * before it stopped location when a wake arrived in the background, and the
+ * employee stayed without location until they opened the app (2026-12-23).
+ * Expo update ids are UUIDv7, so they sort by the time they were published.
+ */
+export const WAKE_SAFE_SINCE_UPDATE_ID = "01a2a6a6";
+
+/**
+ * Whether the phone runs an update that handles a wake safely. A bundle built
+ * into an APK has a random id: the 1.5.7 one has no wake handler, so it is left
+ * out. Extend this rule when an APK with the corrected handler is released.
+ */
+export function canWakeSafely(updateId: string | null | undefined): boolean {
+  const id = String(updateId ?? "").trim().toLowerCase();
+  if (!/^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(id)) return false;
+  return id >= WAKE_SAFE_SINCE_UPDATE_ID;
+}
+
 /** Switch: tracking.wake_push_enabled = "false" turns the wake pushes off. On by default. */
 async function wakePushEnabled() {
   const row = await SystemSetting.findOne({ key: "tracking.wake_push_enabled" }).lean();
@@ -161,8 +180,9 @@ export async function inspectCheckedInTracking(now = new Date()): Promise<number
     // Wake the quiet phone. Android stops the app on some phones (vivo, low
     // memory) while it is checked in; a high-priority data message restarts it
     // so it can resume tracking and send what it recorded. Nothing is shown to
-    // the employee, and phones without the handler ignore it.
-    if (wakeEnabled && device) {
+    // the employee. Only the checked-in phone gets it, and only when its update
+    // is known to keep location running.
+    if (wakeEnabled && device && canWakeSafely(device.updateId)) {
       const wake = decideWakePush({
         now,
         ageSeconds: assessment.ageSeconds,
@@ -180,7 +200,7 @@ export async function inspectCheckedInTracking(now = new Date()): Promise<number
           type: "TRACKING_WAKE",
           attendanceSessionId: attendance.id,
           sentAt: now.toISOString(),
-        }).catch((error) => logger.warn({ err: error instanceof Error ? error.message : String(error) }, "Tracking wake push failed"));
+        }, { deviceId: device.deviceId }).catch((error) => logger.warn({ err: error instanceof Error ? error.message : String(error) }, "Tracking wake push failed"));
       }
     }
 

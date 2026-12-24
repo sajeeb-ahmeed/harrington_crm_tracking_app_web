@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { assessTrackingWatchdog, decideWakePush } from "../lib/domain/tracking-watchdog.ts";
+import { assessTrackingWatchdog, canWakeSafely, decideWakePush } from "../lib/domain/tracking-watchdog.ts";
 
 const now = new Date("2026-08-31T06:00:00.000Z");
 
@@ -66,4 +66,23 @@ test("wake push stops at six an hour and starts again in the next hour", () => {
   const nextHour = decideWakePush({ now, ageSeconds: 4000, lastWakeAt: minutesAgo(6), windowStartAt: minutesAgo(60), windowCount: 6 });
   assert.equal(nextHour.send, true);
   assert.equal(nextHour.windowCount, 1);
+});
+
+test("a wake goes only to phones whose update keeps location running", () => {
+  // Corrected updates: the first one, the next ones, and any published later.
+  assert.equal(canWakeSafely("01a2a6a6-0000-7000-8000-000000000000"), true);
+  assert.equal(canWakeSafely("01a2a6b1-d857-7000-8000-000000000000"), true);
+  assert.equal(canWakeSafely("01a2a795-5fb7-745b-ba2d-e2f08542d90c"), true);
+  assert.equal(canWakeSafely("01A2A788-F71E-7C5E-8245-AA31E88F1855"), true);
+  assert.equal(canWakeSafely("01a3ffff-0000-7000-8000-000000000000"), true);
+  // The update that stopped location, and older ones.
+  assert.equal(canWakeSafely("01a2a0fb-5a9a-7000-8000-000000000000"), false);
+  assert.equal(canWakeSafely("01a29db1-ef7d-7000-8000-000000000000"), false);
+  // Bundles built into an APK (random ids), and phones that report nothing.
+  assert.equal(canWakeSafely("26948b82-98a0-4591-bac7-73989d63bf69"), false);
+  assert.equal(canWakeSafely("e8c43398-3c06-4000-8000-000000000000"), false);
+  assert.equal(canWakeSafely(null), false);
+  assert.equal(canWakeSafely(undefined), false);
+  assert.equal(canWakeSafely(""), false);
+  assert.equal(canWakeSafely("01a2a795"), false);
 });

@@ -51,8 +51,12 @@ export async function sendPushToUsers(userIds: string[], message: PushMessage) {
  * send what it has. A short time-to-live drops a wake that could only arrive
  * after it no longer matters.
  */
-export async function sendSilentPushToUsers(userIds: string[], data: Record<string, unknown>, ttlSeconds = 120) {
-  const devices = await PushDevice.find({ userId: { $in: [...new Set(userIds)] }, enabled: true }).select("id expoPushToken").lean();
+export async function sendSilentPushToUsers(
+  userIds: string[],
+  data: Record<string, unknown>,
+  { deviceId, ttlSeconds = 120 }: { deviceId?: string; ttlSeconds?: number } = {},
+) {
+  const devices = await PushDevice.find({ userId: { $in: [...new Set(userIds)] }, enabled: true, ...(deviceId ? { deviceId } : {}) }).select("id expoPushToken").lean();
   if (!devices.length) return { attempted: 0 };
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), 8_000);
