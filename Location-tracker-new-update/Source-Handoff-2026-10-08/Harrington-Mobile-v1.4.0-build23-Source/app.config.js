@@ -10,7 +10,7 @@ const baseConfig = {
   name: "Harrington Field",
   slug: "harrington-field",
   owner: "mohamedsajib",
-  version: "1.5.7",
+  version: "1.5.8",
   orientation: "portrait",
   scheme: "harrington-field",
   userInterfaceStyle: "light",
@@ -31,7 +31,7 @@ const baseConfig = {
   },
   android: {
     package: "com.harrington.field",
-    versionCode: 31,
+    versionCode: 32,
     allowBackup: false,
     ...(fs.existsSync(googleServicesFile) ? { googleServicesFile: "./google-services.json" } : {}),
     adaptiveIcon: {
@@ -41,6 +41,8 @@ const baseConfig = {
     permissions: [
       "ACCESS_FINE_LOCATION",
       "ACCESS_COARSE_LOCATION",
+      // Lets the app's own requests use mobile data while Wi-Fi has no internet.
+      "CHANGE_NETWORK_STATE",
       "ACCESS_BACKGROUND_LOCATION",
       "FOREGROUND_SERVICE",
       "FOREGROUND_SERVICE_LOCATION",

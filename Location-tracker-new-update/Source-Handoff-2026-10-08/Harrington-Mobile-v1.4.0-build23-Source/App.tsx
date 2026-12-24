@@ -26,6 +26,7 @@ import {
   startPolicyMonitor,
   stopTrackingForLogout,
 } from "./src/tracking/service";
+import { restoredWorkSession } from "./src/tracking/workSessionSnapshot";
 import { flushPerformanceEvents, installGlobalCrashTelemetry } from "./src/telemetry/performance";
 
 export default function App() {
@@ -134,6 +135,8 @@ export default function App() {
           queueCount: Queue.count(),
           mutationQueueCount: OfflineQueue.count(),
           authNotice,
+          // Without internet the server cannot say it, so show the saved session.
+          ...(authenticatedNow ? restoredWorkSession(account.id) : {}),
         });
         if (!authenticatedNow) return;
 

@@ -163,7 +163,18 @@ await check("a silent server wake restarts stopped tracking and sends queued pos
   ]);
   assert.match(task, /payload\.type === "TRACKING_WAKE"/);
   assert.match(service, /export function wakeTrackingFromPush/);
+  // A wake runs in the background, where a stopped location request cannot be started again.
+  const wake = service.slice(service.indexOf("export function wakeTrackingFromPush"));
+  const wakeBody = wake.slice(0, wake.indexOf("\n}"));
+  assert.match(wakeBody, /await startLocationUpdates\(\)/);
+  assert.doesNotMatch(wakeBody, /stopLocationUpdates|stopNativeTracking|stopLocationUpdatesAsync/);
   assert.match(service, /flush\(runtime\.trackingSessionId, \{ force: true \}\)/);
+});
+
+await check("a checked-in employee still sees the session when the app opens without internet", async () => {
+  const [app, service] = await Promise.all([read("App.tsx"), read("src/tracking/service.ts")]);
+  assert.match(app, /authenticatedNow \? restoredWorkSession\(account\.id\) : \{\}/);
+  assert.equal(service.match(/rememberWorkSession\(\);/g)?.length, 2);
 });
 
 await check("temporary Android DNS resolution failures recover without repeated user action", async () => {
@@ -237,6 +248,18 @@ await check("a dead connection never traps sign-in or check-in on mobile data", 
   assert.match(client, /registerDefaultNetworkCallback/);
   assert.match(application, /super\.onCreate\(\)\r?\n\s+ResilientHttpClient\.install\(this\)/);
   assert.equal(await read("android/app/src/main/java/com/harrington/field/ResilientHttpClient.kt"), client);
+});
+
+await check("any network: Wi-Fi without internet falls back to mobile data, and our server is found when DNS fails", async () => {
+  const [client, config] = await Promise.all([read("plugins/android/ResilientHttpClient.kt"), read("app.config.js")]);
+  assert.match(client, /\.socketFactory\(routedSockets\)/);
+  assert.match(client, /\.dns\(routedDns\)/);
+  assert.match(client, /TRANSPORT_CELLULAR/);
+  assert.match(client, /FAILURES_BEFORE_MOBILE_DATA = 3/);
+  assert.match(client, /MOBILE_DATA_HOLD_MS = 10 \* 60_000L/);
+  // Only our own domain uses the backup lookup.
+  assert.match(client, /OWN_DOMAIN = "harrington\.international"/);
+  assert.match(config, /"CHANGE_NETWORK_STATE"/);
 });
 
 await check("in-app updates are same-key only and never interrupt a checked-in employee", async () => {
@@ -317,14 +340,14 @@ await check("a checked-in phone keeps reporting and reminding while Location is 
   assert.match(home, /<NotificationAccessCard \/>/);
 });
 
-await check("v1.5.7 identifies itself consistently and sends release metadata", async () => {
+await check("v1.5.8 identifies itself consistently and sends release metadata", async () => {
   const [env, config, client, auth, consent] = await Promise.all([
     read("src/config/env.ts"), read("app.config.js"), read("src/api/client.ts"), read("src/api/auth.ts"), read("src/screens/ConsentScreen.tsx"),
   ]);
-  assert.match(env, /APP_VERSION:\s*Application\.nativeApplicationVersion \|\| "1\.5\.7"/);
-  assert.match(env, /BUILD_NUMBER:\s*Number\.parseInt\(Application\.nativeBuildVersion \?\? "", 10\) \|\| 31/);
-  assert.match(config, /version:\s*"1\.5\.7"/);
-  assert.match(config, /versionCode:\s*31/);
+  assert.match(env, /APP_VERSION:\s*Application\.nativeApplicationVersion \|\| "1\.5\.8"/);
+  assert.match(env, /BUILD_NUMBER:\s*Number\.parseInt\(Application\.nativeBuildVersion \?\? "", 10\) \|\| 32/);
+  assert.match(config, /version:\s*"1\.5\.8"/);
+  assert.match(config, /versionCode:\s*32/);
   assert.match(config, /buildNumber:\s*"25"/);
   assert.match(client, /X-Harrington-App-Version/);
   assert.match(client, /X-Harrington-Build-Number/);
@@ -527,12 +550,12 @@ await check("native build numbers are deterministic and match the API release me
   ]);
   assert.match(eas, /"appVersionSource": "local"/);
   assert.doesNotMatch(eas, /"autoIncrement": true/);
-  assert.match(env, /BUILD_NUMBER:\s*Number\.parseInt\(Application\.nativeBuildVersion \?\? "", 10\) \|\| 31/);
-  assert.match(config, /versionCode:\s*31/);
+  assert.match(env, /BUILD_NUMBER:\s*Number\.parseInt\(Application\.nativeBuildVersion \?\? "", 10\) \|\| 32/);
+  assert.match(config, /versionCode:\s*32/);
   assert.match(config, /buildNumber:\s*"25"/);
   assert.match(config, /bundleIdentifier:\s*"com\.harrington\.field"/);
-  assert.match(androidGradle, /versionCode 31/);
-  assert.match(androidGradle, /versionName "1\.5\.7"/);
+  assert.match(androidGradle, /versionCode 32/);
+  assert.match(androidGradle, /versionName "1\.5\.8"/);
 });
 
 await check("Expo SDK 57 dependencies use the tested compatibility matrix", async () => {

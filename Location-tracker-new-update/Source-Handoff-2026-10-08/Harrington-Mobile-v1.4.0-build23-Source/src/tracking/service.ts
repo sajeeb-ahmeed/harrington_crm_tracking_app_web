@@ -26,6 +26,7 @@ import { syncPendingCheckout } from "./attendanceSync";
 import { subscribeNetworkRecovery } from "./networkRecovery";
 import { withDeadline } from "../api/deadline";
 import { singleFlight } from "../api/singleFlight";
+import { rememberWorkSession } from "./workSessionSnapshot";
 import { correctDeviceTimestamp } from "../api/clock";
 import {
   acknowledgeNativeProcessExit,
@@ -567,6 +568,7 @@ async function applyPolicy(config: TrackingConfig) {
     currentZone: decision.currentZone?.name ?? null,
     trackingError: null,
   });
+  rememberWorkSession();
 
   // A checked-in session is continuously time-driven. Geofence standby is no
   // longer allowed to pause delivery; zone membership is calculated from the
@@ -826,6 +828,7 @@ export async function activateTrackingAfterCheckIn(session: TrackingSession) {
     geofenceStandby: false,
     trackingError: null,
   });
+  rememberWorkSession();
   await configureGeofences([]);
   await startLocationUpdates();
   await setNativeWorkSessionState(true, session.id);
@@ -950,8 +953,8 @@ let wakeInFlight: Promise<void> | null = null;
  * Runs when the server's silent TRACKING_WAKE push arrives: the phone was
  * quiet while checked in. Some phones (vivo, low memory) stop the app in the
  * background; a high-priority push starts it again and briefly allows a
- * foreground service to start. Restart tracking only when it really stopped,
- * record one fresh position, and send everything that is waiting.
+ * foreground service to start, so the registered location request resumes with
+ * the process. Record one fresh position and send everything that is waiting.
  */
 export function wakeTrackingFromPush(): Promise<void> {
   if (!wakeInFlight) {
@@ -966,15 +969,14 @@ export function wakeTrackingFromPush(): Promise<void> {
         if (silent) {
           // The phone had stopped tracking: the setup guide shows again.
           void recordBackgroundStop();
-          try {
-            if (await Location.hasStartedLocationUpdatesAsync(LOCATION_TASK_NAME)) {
-              await Location.stopLocationUpdatesAsync(LOCATION_TASK_NAME);
-            }
-            await Location.startLocationUpdatesAsync(LOCATION_TASK_NAME, locationTaskOptions());
-            locationFingerprint = `${ENV.LOCATION_SAMPLE_MS}:time-driven-v3`;
-          } catch {
-            // Android refused the restart; the fresh position and upload below still run.
-          }
+          // Never stop the location request here. A wake nearly always runs in
+          // the background, where expo-location refuses to start it again: the
+          // stop succeeded, the start failed, and the employee stayed without
+          // location until they opened the app (2026-12-23). Keep the request
+          // that is registered; restart it only while the app is open.
+          if (AppState.currentState === "active") locationFingerprint = "";
+          // When the start is refused, the fresh position and upload below still run.
+          await startLocationUpdates().catch(() => undefined);
         }
         try {
           const location = await withDeadline(
