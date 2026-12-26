@@ -54,27 +54,16 @@ test("wake push waits three minutes of silence before the first wake", () => {
   assert.equal(first.windowStartAt.toISOString(), now.toISOString());
 });
 
-test("wake push repeats every three minutes, not every watchdog pass", () => {
-  assert.equal(decideWakePush({ now, ageSeconds: 600, lastWakeAt: minutesAgo(2), windowStartAt: minutesAgo(2), windowCount: 1 }).send, false);
-  const again = decideWakePush({ now, ageSeconds: 600, lastWakeAt: minutesAgo(3), windowStartAt: minutesAgo(3), windowCount: 1 });
+test("wake push repeats every five minutes, not every watchdog pass", () => {
+  assert.equal(decideWakePush({ now, ageSeconds: 600, lastWakeAt: minutesAgo(4), windowStartAt: minutesAgo(4), windowCount: 1 }).send, false);
+  const again = decideWakePush({ now, ageSeconds: 600, lastWakeAt: minutesAgo(5), windowStartAt: minutesAgo(5), windowCount: 1 });
   assert.equal(again.send, true);
   assert.equal(again.windowCount, 2);
 });
 
-test("wake push has no hourly limit while the phone stays quiet", () => {
-  const seventh = decideWakePush({ now, ageSeconds: 3000, lastWakeAt: minutesAgo(3), windowStartAt: minutesAgo(50), windowCount: 6 });
-  assert.equal(seventh.send, true);
-  assert.equal(seventh.windowCount, 7);
-  let sent = 0;
-  let state = { lastWakeAt: null, windowStartAt: null, windowCount: 0 };
-  for (let second = 0; second < 6 * 3600; second += 15) {
-    const at = new Date(now.getTime() + second * 1_000);
-    const wake = decideWakePush({ now: at, ageSeconds: 180 + second, ...state });
-    state = { lastWakeAt: wake.send ? at : state.lastWakeAt, windowStartAt: wake.windowStartAt, windowCount: wake.windowCount };
-    if (wake.send) sent += 1;
-  }
-  assert.equal(sent, 120);
-  const nextHour = decideWakePush({ now, ageSeconds: 4000, lastWakeAt: minutesAgo(6), windowStartAt: minutesAgo(60), windowCount: 20 });
+test("wake push stops at six an hour and starts again in the next hour", () => {
+  assert.equal(decideWakePush({ now, ageSeconds: 3000, lastWakeAt: minutesAgo(6), windowStartAt: minutesAgo(50), windowCount: 6 }).send, false);
+  const nextHour = decideWakePush({ now, ageSeconds: 4000, lastWakeAt: minutesAgo(6), windowStartAt: minutesAgo(60), windowCount: 6 });
   assert.equal(nextHour.send, true);
   assert.equal(nextHour.windowCount, 1);
 });
