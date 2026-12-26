@@ -52,10 +52,15 @@ export function assessTrackingWatchdog(input: {
   };
 }
 
-/** Silent wake pushes: first after 3 minutes of silence, then every 5, at most 6 an hour. */
+/**
+ * Silent wake pushes: after 3 minutes of silence, then every 3 minutes until
+ * the phone answers, with no hourly limit (company decision, 2026-12-26). A
+ * healthy phone lying still often pauses for up to 3 minutes by itself, and
+ * Android may lower the priority of silent pushes it sees too often, so do not
+ * make the first wait shorter. The hourly count is kept for support only.
+ */
 export const WAKE_PUSH_FIRST_AFTER_SECONDS = 180;
-export const WAKE_PUSH_INTERVAL_SECONDS = 300;
-export const WAKE_PUSH_MAX_PER_HOUR = 6;
+export const WAKE_PUSH_INTERVAL_SECONDS = 180;
 
 export function decideWakePush(input: {
   now: Date;
@@ -74,7 +79,6 @@ export function decideWakePush(input: {
   const keep = { send: false, windowStartAt, windowCount };
   if (input.ageSeconds < WAKE_PUSH_FIRST_AFTER_SECONDS) return keep;
   if (lastWakeAt && input.now.getTime() - lastWakeAt.getTime() < WAKE_PUSH_INTERVAL_SECONDS * 1_000) return keep;
-  if (windowCount >= WAKE_PUSH_MAX_PER_HOUR) return keep;
   return { send: true, windowStartAt: windowStartAt ?? input.now, windowCount: windowCount + 1 };
 }
 
