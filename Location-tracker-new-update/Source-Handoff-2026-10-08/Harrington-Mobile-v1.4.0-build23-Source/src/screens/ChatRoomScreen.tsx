@@ -1,714 +1,396 @@
 import Feather from "@expo/vector-icons/Feather";
-import type { NativeStackScreenProps } from "@react-navigation/native-stack";
 import * as ImagePicker from "expo-image-picker";
-import * as Crypto from "expo-crypto";
-import { File, Paths } from "expo-file-system";
-import { VideoView, useVideoPlayer } from "expo-video";
-import {
-  RecordingPresets,
-  requestRecordingPermissionsAsync,
-  setAudioModeAsync,
-  useAudioPlayer,
-  useAudioPlayerStatus,
-  useAudioRecorder,
-  useAudioRecorderState,
-} from "expo-audio";
+import type { NativeStackScreenProps } from "@react-navigation/native-stack";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import {
-  ActivityIndicator,
-  Alert,
-  FlatList,
-  Image,
-  KeyboardAvoidingView,
-  Modal,
-  Platform,
-  Pressable,
-  StyleSheet,
-  Text,
-  TextInput,
-  View,
-} from "react-native";
+import { ActivityIndicator, Alert, Animated, BackHandler, Clipboard, FlatList, KeyboardAvoidingView, Platform, Pressable, Text, TextInput, View, type ListRenderItem, type NativeScrollEvent, type NativeSyntheticEvent } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
-import { ApiError, apiJson, userFacingError } from "../api/client";
-import { prepareImageForUpload, uploadNativeFileJson } from "../api/uploads";
+import { refresh as refreshSession } from "../api/auth";
+import { userFacingError } from "../api/client";
+import { prepareImageForUpload, type NativeUploadFile } from "../api/uploads";
 import { Session } from "../auth/session";
 import { useCall } from "../calls/CallProvider";
-import { acquireChatSocket, releaseChatSocket } from "../chat/realtime";
-import type { ChatAttachment, ChatConversation, ChatMessage, ChatPagination, ChatPerson } from "../chat/types";
-import { AuthenticatedImage } from "../components/AuthenticatedImage";
-import { ENV } from "../config/env";
+import { Avatar } from "../chat/components/Avatar";
+import { Composer } from "../chat/components/Composer";
+import { ForwardSheet } from "../chat/components/ForwardSheet";
+import { MediaViewer } from "../chat/components/MediaViewer";
+import { MessageBubble, type BubbleActions, type Place } from "../chat/components/MessageBubble";
+import { MessageMenu, type MenuItem } from "../chat/components/MessageMenu";
+import { TypingDots } from "../chat/components/TypingDots";
+import { voiceSource } from "../chat/components/VoiceMessage";
+import { discardChatMessage, onSendProblem, retryChatMessage, sendChatMessage } from "../chat/outbox";
+import { setOpenChat } from "../chat/unread";
+import { buildTimeline, clockTime, dayLabel, type TimelineRow } from "../chat/timeline";
+import type { ChatAttachment, ChatMessage } from "../chat/types";
+import { useChatRoom } from "../chat/useChatRoom";
+import { useVoiceRecorder, type VoiceDraft } from "../chat/useVoiceRecorder";
+import { setNextVoice, stopVoice } from "../chat/voicePlayer";
 import type { RootStackParamList } from "../navigation";
 import { useAppStore } from "../state/store";
-import { getMessageLocationSnapshot } from "../tracking/messageSnapshot";
+import { makeStyles, useTheme } from "../theme";
 import { fonts } from "../theme/typography";
-import { OfflineQueue } from "../sync/offlineQueue";
-import { syncAppMutations } from "../sync/service";
-import { readCache, writeCache } from "../storage/cache";
 
 type Props = NativeStackScreenProps<RootStackParamList, "ChatRoom">;
 
-const PLAYBACK_AUDIO_MODE = {
-  allowsRecording: false,
-  interruptionMode: "doNotMix" as const,
-  playsInSilentMode: true,
-  shouldPlayInBackground: false,
-  shouldRouteThroughEarpiece: false,
-};
-type MessageResponse = {
-  conversation: ChatConversation;
-  members: ChatPerson[];
-  messages: ChatMessage[];
-  pagination: ChatPagination;
-};
+const NOTICE_MS = 4_500;
+const MAX_FILES = 10;
+/** Scrolled this far up, the button back to the newest message appears. */
+const AWAY_FROM_END = 260;
+const FAR_FROM_END = 2_400;
+const MARK_MS = 1_300;
+/** A tap on a reply looks this many pages back for its message. */
+const PAGES_BACK = 6;
 
-const initials = (name: string) => name.trim().split(/\s+/).slice(0, 2).map((part) => part[0]?.toUpperCase()).join("") || "HF";
-const messageTime = (value: string) => new Date(value).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
-const formatCallDuration = (seconds: number) => seconds >= 60 ? `${Math.floor(seconds / 60)}m ${seconds % 60}s` : `${seconds}s`;
+const audioOf = (message: ChatMessage | undefined) => message?.attachments?.find((attachment) => attachment.mimeType.startsWith("audio/"));
 
 export function ChatRoomScreen({ navigation, route }: Props) {
-  const { startCall } = useCall();
-  const account = useAppStore((state) => state.account);
+  const c = useTheme();
+  const styles = useStyles();
+  const { startCall, phase: callPhase } = useCall();
   const checkedIn = useAppStore((state) => state.attendanceCheckedIn);
-  const [conversation, setConversation] = useState(route.params.conversation);
-  const [messages, setMessages] = useState<ChatMessage[]>([]);
-  const [members, setMembers] = useState<ChatPerson[]>(route.params.conversation.members || []);
+  const [notice, setNotice] = useState("");
   const [text, setText] = useState("");
+  const [files, setFiles] = useState<NativeUploadFile[]>([]);
+  const [attaching, setAttaching] = useState(false);
   const [replyingTo, setReplyingTo] = useState<ChatMessage | null>(null);
-  const [pendingAttachments, setPendingAttachments] = useState<ChatAttachment[]>([]);
-  const [typingUserIds, setTypingUserIds] = useState<string[]>([]);
-  const [onlineUserIds, setOnlineUserIds] = useState<Set<string>>(new Set());
-  const [loading, setLoading] = useState(true);
-  const [sending, setSending] = useState(false);
-  const [uploading, setUploading] = useState(false);
-  const [connected, setConnected] = useState(false);
-  const [error, setError] = useState("");
-  const [searchVisible, setSearchVisible] = useState(false);
-  const [searchQuery, setSearchQuery] = useState("");
-  const [forwardingMessage, setForwardingMessage] = useState<ChatMessage | null>(null);
-  const [forwardTargets, setForwardTargets] = useState<ChatConversation[]>([]);
-  const [forwardBusy, setForwardBusy] = useState(false);
-  const listRef = useRef<FlatList<ChatMessage>>(null);
-  const typingTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const recorder = useAudioRecorder(RecordingPresets.HIGH_QUALITY);
-  const recorderState = useAudioRecorderState(recorder, 250);
-  const lastMutationSyncAt = useAppStore((state) => state.lastMutationSyncAt);
+  const [selected, setSelected] = useState<{ message: ChatMessage; place: Place } | null>(null);
+  const [viewing, setViewing] = useState<ChatAttachment | null>(null);
+  const [forwarding, setForwarding] = useState<ChatMessage | null>(null);
+  const [marked, setMarked] = useState("");
+  const reveal = useRef(new Animated.Value(0)).current;
+  const [searching, setSearching] = useState(false);
+  const [query, setQuery] = useState("");
+  const [found, setFound] = useState<ChatMessage[] | null>(null);
+  const [away, setAway] = useState(false);
+  const [newBelow, setNewBelow] = useState(0);
+  const listRef = useRef<FlatList<TimelineRow>>(null);
+  const awayRef = useRef(false);
 
-  const appendMessage = useCallback((message: ChatMessage) => {
-    setMessages((current) => current.some((item) => item.id === message.id) ? current : [...current, message]);
-  }, []);
+  const room = useChatRoom(route.params.conversation, setNotice);
+  const { accountId, conversation, members, messages, loaded, loadOlder, search, typingUserIds, onlineUserIds, offline, canReact, react } = room;
+  const voice = useVoiceRecorder(setNotice);
 
-  const loadMessages = useCallback(async (silent = false, query = "") => {
-    if (!silent) setLoading(true);
-    setError("");
-    try {
-      const search = query.trim() ? `&search=${encodeURIComponent(query.trim())}` : "";
-      const result = await apiJson<MessageResponse>(`/api/chat?mode=messages&conversationId=${encodeURIComponent(conversation.id)}&page=1&limit=100${search}`);
-      setConversation((current) => ({ ...current, ...result.conversation, members: result.members || current.members }));
-      setMembers(result.members || []);
-      setMessages(result.messages || []);
-      writeCache(`chat:room:${conversation.id}`, { conversation: result.conversation, members: result.members || [], messages: result.messages || [] });
-      await apiJson<{ ok: true }>("/api/chat", {
-        method: "PATCH",
-        body: JSON.stringify({ action: "MARK_READ", conversationId: conversation.id }),
-      });
-    } catch (reason) {
-      const cached = readCache<{ conversation: ChatConversation; members: ChatPerson[]; messages: ChatMessage[] }>(`chat:room:${conversation.id}`);
-      if (cached) {
-        setConversation((current) => ({ ...current, ...cached.conversation }));
-        setMembers(cached.members || []);
-        const pending = OfflineQueue.list(100).filter((mutation) => mutation.kind === "CHAT_MESSAGE" && mutation.body.conversationId === conversation.id).map((mutation) => ({
-          id: `pending:${mutation.id}`,
-          conversationId: conversation.id,
-          senderId: account?.id || "self",
-          text: String(mutation.body.text || ""),
-          createdAt: String(mutation.body.occurredAt || mutation.createdAt),
-          replyToMessageId: mutation.body.replyToMessageId ? String(mutation.body.replyToMessageId) : null,
-          clientMutationId: mutation.id,
-          attachments: [],
-          delivery: { state: "PENDING" as const, readByCount: 0, recipientCount: Math.max(1, (cached.members || []).length - 1) },
-        }));
-        setMessages([...(cached.messages || []), ...pending.filter((item) => !(cached.messages || []).some((message) => message.clientMutationId === item.clientMutationId))]);
-        setError("Showing saved messages. New updates will sync automatically.");
-      } else setError(reason instanceof Error ? reason.message : "Messages could not be loaded.");
-    } finally {
-      setLoading(false);
-    }
-  }, [account?.id, conversation.id]);
+  const group = conversation.type === "GROUP";
+  const peer = group ? null : members.find((member) => member.id !== accountId) ?? null;
+  const title = conversation.name || peer?.name || "Direct chat";
+  const typing = typingUserIds.length > 0;
+  const status = typing ? group ? `${members.find((member) => member.id === typingUserIds[0])?.name.split(/\s+/)[0] || "Someone"} is typing…` : "typing…"
+    : offline ? "Connecting…"
+      : group ? `${members.length} members`
+        : peer && onlineUserIds.has(peer.id) ? "Active now" : peer?.designation || "Offline";
 
-  useEffect(() => { void loadMessages(); }, [loadMessages]);
-  useEffect(() => { if (lastMutationSyncAt) void loadMessages(true, searchQuery); }, [lastMutationSyncAt, loadMessages, searchQuery]);
+  useEffect(() => { setOpenChat(conversation.id); return () => setOpenChat(null); }, [conversation.id]);
+
+  const rows = useMemo(() => buildTimeline(found ?? messages), [found, messages]);
+  const byId = useMemo(() => new Map(messages.map((message) => [message.id, message])), [messages]);
 
   useEffect(() => {
-    let socket;
-    try {
-      socket = acquireChatSocket();
-    } catch (reason) {
-      setError(reason instanceof Error ? reason.message : "Live chat is unavailable.");
-      return;
-    }
-    const onConnect = () => {
-      setConnected(true);
-      socket.emit("conversation:join", conversation.id);
-      void loadMessages(true);
-    };
-    const onDisconnect = () => setConnected(false);
-    const onMessage = (message: ChatMessage) => {
-      if (message.conversationId !== conversation.id) return;
-      appendMessage(message);
-      void apiJson<{ ok: true }>("/api/chat", { method: "PATCH", body: JSON.stringify({ action: "MARK_READ", conversationId: conversation.id }) }).catch(() => undefined);
-    };
-    const onMessageLocation = (payload: { conversationId?: string; messageId?: string; location?: ChatMessage["location"] }) => {
-      if (payload.conversationId !== conversation.id || !payload.messageId || !payload.location) return;
-      setMessages((current) => current.map((message) => message.id === payload.messageId
-        ? { ...message, location: payload.location, locationShared: true }
-        : message));
-    };
-    const onTypingStart = (payload: { conversationId?: string; userId?: string }) => {
-      if (payload.conversationId !== conversation.id || !payload.userId || payload.userId === account?.id) return;
-      setTypingUserIds((current) => current.includes(payload.userId as string) ? current : [...current, payload.userId as string]);
-    };
-    const onTypingStop = (payload: { conversationId?: string; userId?: string }) => {
-      if (payload.conversationId !== conversation.id || !payload.userId) return;
-      setTypingUserIds((current) => current.filter((id) => id !== payload.userId));
-    };
-    const onRead = (payload: { conversationId?: string; userId?: string; readAt?: string }) => {
-      if (payload.conversationId !== conversation.id || payload.userId === account?.id || !payload.readAt) return;
-      const readAt = new Date(payload.readAt).getTime();
-      setMessages((current) => current.map((message) => message.senderId === account?.id && new Date(message.createdAt).getTime() <= readAt
-        ? { ...message, delivery: { state: "READ", deliveredAt: message.delivery?.deliveredAt || message.createdAt, readByCount: Math.max(1, message.delivery?.readByCount || 0), recipientCount: message.delivery?.recipientCount || Math.max(1, members.length - 1) } }
-        : message));
-    };
-    const onSnapshot = (payload: { userIds?: string[] }) => setOnlineUserIds(new Set((payload.userIds || []).map(String)));
-    const onPresence = (payload: { userId?: string; online?: boolean }) => {
-      if (!payload.userId) return;
-      setOnlineUserIds((current) => {
-        const next = new Set(current);
-        if (payload.online) next.add(String(payload.userId)); else next.delete(String(payload.userId));
-        return next;
-      });
-    };
-    socket.on("connect", onConnect);
-    socket.on("disconnect", onDisconnect);
-    socket.on("message:new", onMessage);
-    socket.on("message:location", onMessageLocation);
-    socket.on("typing:start", onTypingStart);
-    socket.on("typing:stop", onTypingStop);
-    socket.on("conversation:read", onRead);
-    socket.on("presence:snapshot", onSnapshot);
-    socket.on("presence:update", onPresence);
-    socket.emit("conversation:join", conversation.id);
-    setConnected(socket.connected);
-    return () => {
-      if (typingTimer.current) clearTimeout(typingTimer.current);
-      socket.emit("typing:stop", { conversationId: conversation.id });
-      socket.emit("conversation:leave", conversation.id);
-      socket.off("connect", onConnect);
-      socket.off("disconnect", onDisconnect);
-      socket.off("message:new", onMessage);
-      socket.off("message:location", onMessageLocation);
-      socket.off("typing:start", onTypingStart);
-      socket.off("typing:stop", onTypingStop);
-      socket.off("conversation:read", onRead);
-      socket.off("presence:snapshot", onSnapshot);
-      socket.off("presence:update", onPresence);
-      releaseChatSocket();
-    };
-  }, [account?.id, appendMessage, conversation.id, loadMessages, members.length]);
+    if (!notice) return;
+    const timer = setTimeout(() => setNotice(""), NOTICE_MS);
+    return () => clearTimeout(timer);
+  }, [notice]);
+  // Forwarded messages too, whichever chat they went to.
+  useEffect(() => onSendProblem((problem) => setNotice(problem.message)), []);
 
-  const peer = conversation.type === "DIRECT" ? members.find((member) => member.id !== account?.id) : null;
-  const title = conversation.name || peer?.name || "Direct conversation";
-  const typingNames = typingUserIds.map((id) => members.find((member) => member.id === id)?.name || "A colleague");
-  const status = conversation.type === "GROUP"
-    ? `${members.length} members`
-    : peer && onlineUserIds.has(peer.id)
-      ? "Online now"
-      : connected ? "Live messages connected" : "Reconnecting…";
-  const accessToken = Session.getAccess();
-
-  const showCheckInRequired = () => {
-    Alert.alert(
-      "Check in required",
-      "Start your work session from Home before sending messages or attachments.",
-      [
-        { text: "Not now", style: "cancel" },
-        { text: "Go to Home", onPress: () => navigation.navigate("Home") },
-      ],
-    );
-  };
-
-  const onTextChange = (next: string) => {
-    setText(next);
-    let socket;
-    try { socket = acquireChatSocket(); releaseChatSocket(); } catch { return; }
-    socket.emit("typing:start", { conversationId: conversation.id });
-    if (typingTimer.current) clearTimeout(typingTimer.current);
-    typingTimer.current = setTimeout(() => socket.emit("typing:stop", { conversationId: conversation.id }), 1_200);
-  };
-
-  const chooseAttachment = async () => {
-    if (!checkedIn) {
-      showCheckInRequired();
-      return;
-    }
-    setError("");
-    const selection = await ImagePicker.launchImageLibraryAsync({
-      mediaTypes: ["images", "videos"],
-      quality: 1,
-      selectionLimit: 1,
+  // A call takes the microphone and the speaker: playing stops, and what was
+  // being recorded waits for review.
+  const { finish: finishRecording } = voice;
+  useEffect(() => {
+    if (callPhase === "idle") return;
+    stopVoice();
+    void finishRecording();
+  }, [callPhase, finishRecording]);
+  useEffect(() => stopVoice, []);
+  useEffect(() => {
+    setNextVoice((id) => {
+      const index = messages.findIndex((message) => audioOf(message)?.id === id);
+      const next = messages[index + 1];
+      const audio = index >= 0 && next?.senderId === messages[index]?.senderId ? audioOf(next) : undefined;
+      return audio ? voiceSource(audio) : null;
     });
-    if (selection.canceled || !selection.assets[0]) return;
-    const picked = selection.assets[0];
-    const isVideo = picked.type === "video" || picked.mimeType?.startsWith("video/");
-    const maximumBytes = isVideo ? 25 * 1024 * 1024 : 10 * 1024 * 1024;
-    if (picked.fileSize && picked.fileSize > maximumBytes) {
-      setError(`${isVideo ? "Video" : "Photo"} must be ${maximumBytes / (1024 * 1024)} MB or smaller.`);
-      return;
-    }
-    if (isVideo && picked.mimeType !== "video/mp4" && !picked.fileName?.toLowerCase().endsWith(".mp4")) {
-      setError("Choose an MP4 video so it can play reliably in chat.");
-      return;
-    }
-    setUploading(true);
-    try {
-      const uploadFile = isVideo
-        ? {
-            uri: picked.uri,
-            name: picked.fileName?.toLowerCase().endsWith(".mp4") ? picked.fileName : `chat-video-${Date.now()}.mp4`,
-            type: "video/mp4",
-          }
-        : await prepareImageForUpload(picked, {
-            prefix: "chat",
-            maxDimension: 1920,
-            quality: 0.8,
-          });
-      const payload = await uploadNativeFileJson<{ attachment: ChatAttachment }>("/api/chat-attachments", "file", uploadFile);
-      setPendingAttachments((current) => [...current, payload.attachment].slice(0, 10));
-    } catch (reason) {
-      setError(reason instanceof ApiError
-        ? reason.message
-        : "The photo or video could not be attached. Please try again.");
-    } finally {
-      setUploading(false);
-    }
-  };
-
-  const uploadVoiceRecording = async (uri: string) => {
-    setUploading(true);
-    try {
-      const payload = await uploadNativeFileJson<{ attachment: ChatAttachment }>("/api/chat-attachments", "file", {
-        uri,
-        name: `voice-${Date.now()}.m4a`,
-        type: "audio/mp4",
-      });
-      setPendingAttachments((current) => [...current, payload.attachment].slice(0, 10));
-    } catch (reason) {
-      setError(userFacingError(reason, "The voice message could not be attached."));
-    } finally {
-      setUploading(false);
-    }
-  };
-
-  const toggleRecording = async () => {
-    if (!checkedIn) return showCheckInRequired();
-    setError("");
-    try {
-      if (recorderState.isRecording) {
-        await recorder.stop();
-        await setAudioModeAsync(PLAYBACK_AUDIO_MODE);
-        if (recorder.uri) await uploadVoiceRecording(recorder.uri);
-        return;
-      }
-      const microphone = await requestRecordingPermissionsAsync();
-      if (!microphone.granted) throw new Error("Microphone permission is required to record a voice message. Allow it in Android Settings and try again.");
-      await setAudioModeAsync({ ...PLAYBACK_AUDIO_MODE, allowsRecording: true });
-      await recorder.prepareToRecordAsync();
-      recorder.record({ forDuration: 120 });
-    } catch (reason) {
-      setError(userFacingError(reason, "Voice recording could not start."));
-    }
-  };
-
-  const prepareForward = async (message: ChatMessage) => {
-    if (!message.text.trim()) {
-      setError("Add a short text caption before forwarding an attachment-only message.");
-      return;
-    }
-    setForwardBusy(true);
-    setError("");
-    try {
-      const result = await apiJson<{ conversations: ChatConversation[] }>("/api/chat?page=1&limit=100");
-      setForwardTargets((result.conversations || []).filter((item) => item.id !== conversation.id));
-      setForwardingMessage(message);
-    } catch (reason) {
-      setError(userFacingError(reason, "Forward destinations could not be loaded."));
-    } finally {
-      setForwardBusy(false);
-    }
-  };
-
-  const showMessageActions = (message: ChatMessage) => {
-    Alert.alert("Message actions", undefined, [
-      { text: "Reply", onPress: () => setReplyingTo(message) },
-      { text: "Forward", onPress: () => void prepareForward(message) },
-      { text: "Cancel", style: "cancel" },
-    ]);
-  };
-
-  const forwardTo = async (target: ChatConversation) => {
-    if (!forwardingMessage || forwardBusy) return;
-    setForwardBusy(true);
-    try {
-      await apiJson("/api/chat", {
-        method: "POST",
-        body: JSON.stringify({
-          action: "SEND_MESSAGE",
-          conversationId: target.id,
-          text: forwardingMessage.text,
-          forwardedFromMessageId: forwardingMessage.id,
-          clientMutationId: Crypto.randomUUID(),
-          occurredAt: new Date().toISOString(),
-        }),
-      });
-      setForwardingMessage(null);
-      setError("");
-    } catch (reason) {
-      setError(userFacingError(reason, "Message could not be forwarded."));
-    } finally {
-      setForwardBusy(false);
-    }
-  };
-
-  const send = async () => {
-    if (!checkedIn) {
-      showCheckInRequired();
-      return;
-    }
-    const cleanText = text.trim();
-    if ((!cleanText && pendingAttachments.length === 0) || sending) return;
-    setSending(true);
-    setError("");
-    const clientMutationId = Crypto.randomUUID();
-    const occurredAt = new Date().toISOString();
-    try {
-      const location = await getMessageLocationSnapshot();
-      const body = {
-        action: "SEND_MESSAGE",
-        conversationId: conversation.id,
-        text: cleanText,
-        attachmentIds: pendingAttachments.map((attachment) => attachment.id),
-        replyToMessageId: replyingTo?.id || null,
-        location,
-        locationMode: location ? "WORK_SESSION_AUTO" : null,
-        clientMutationId,
-        occurredAt,
-      };
-      const result = await apiJson<{ message: ChatMessage }>("/api/chat", {
-        method: "POST",
-        body: JSON.stringify(body),
-      });
-      appendMessage(result.message);
-      setText("");
-      setPendingAttachments([]);
-      setReplyingTo(null);
-      try {
-        const socket = acquireChatSocket();
-        socket.emit("typing:stop", { conversationId: conversation.id });
-        releaseChatSocket();
-      } catch { /* The HTTP response already confirms delivery. */ }
-    } catch (reason) {
-      const retryable = !(reason instanceof ApiError) || reason.status >= 500 || reason.status === 408 || reason.status === 429;
-      if (retryable) {
-        const location = await getMessageLocationSnapshot().catch(() => null);
-        const body = {
-          action: "SEND_MESSAGE",
-          conversationId: conversation.id,
-          text: cleanText,
-          attachmentIds: pendingAttachments.map((attachment) => attachment.id),
-          replyToMessageId: replyingTo?.id || null,
-          location,
-          locationMode: location ? "WORK_SESSION_AUTO" : null,
-          clientMutationId,
-          occurredAt,
-        };
-        OfflineQueue.enqueue({ id: clientMutationId, kind: "CHAT_MESSAGE", path: "/api/chat", method: "POST", body });
-        appendMessage({
-          id: `pending:${clientMutationId}`,
-          conversationId: conversation.id,
-          senderId: account?.id || "self",
-          text: cleanText,
-          createdAt: occurredAt,
-          replyToMessageId: replyingTo?.id || null,
-          clientMutationId,
-          attachments: pendingAttachments,
-          delivery: { state: "PENDING", readByCount: 0, recipientCount: Math.max(1, members.length - 1) },
-        });
-        useAppStore.getState().set({ mutationQueueCount: OfflineQueue.count() });
-        setText("");
-        setPendingAttachments([]);
-        setReplyingTo(null);
-        setError("Message saved on this device. It will send automatically when connected.");
-        void syncAppMutations();
-      } else {
-        setError(userFacingError(reason, "Message could not be sent. Please try again."));
-      }
-    } finally {
-      setSending(false);
-    }
-  };
-
-  const messageById = useMemo(() => new Map(messages.map((message) => [message.id, message])), [messages]);
+    return () => setNextVoice(null);
+  }, [messages]);
 
   useEffect(() => {
-    if (!error) return;
-    const timeout = setTimeout(() => setError(""), 6_000);
-    return () => clearTimeout(timeout);
-  }, [error]);
+    const clean = query.trim();
+    if (!searching || !clean) { setFound(null); return; }
+    let current = true;
+    const timer = setTimeout(() => void search(clean)
+      .then((result) => { if (current) setFound(result); })
+      .catch((reason) => { if (current) setNotice(userFacingError(reason, "Search is not available right now.")); }), 350);
+    return () => { current = false; clearTimeout(timer); };
+  }, [query, search, searching]);
+
+  const newestId = messages[messages.length - 1]?.id;
+  const newestIsMine = messages[messages.length - 1]?.senderId === accountId;
+  const seenNewest = useRef(newestId);
+  useEffect(() => {
+    if (!newestId || newestId === seenNewest.current) return;
+    seenNewest.current = newestId;
+    if (awayRef.current && !newestIsMine) setNewBelow((count) => count + 1);
+  }, [newestId, newestIsMine]);
+
+  const toNewest = useCallback(() => {
+    setNewBelow(0);
+    listRef.current?.scrollToOffset({ animated: true, offset: 0 });
+  }, []);
+  const offset = useRef(0);
+  const jumpToNewest = () => {
+    if (offset.current > FAR_FROM_END) listRef.current?.scrollToOffset({ animated: false, offset: AWAY_FROM_END * 2 });
+    toNewest();
+  };
+  const onScroll = (event: NativeSyntheticEvent<NativeScrollEvent>) => {
+    offset.current = event.nativeEvent.contentOffset.y;
+    const next = offset.current > AWAY_FROM_END;
+    if (next === awayRef.current) return;
+    awayRef.current = next;
+    setAway(next);
+    if (!next) setNewBelow(0);
+  };
+
+  const askCheckIn = () => Alert.alert("Check in first", "Messages open when your work session starts.", [
+    { text: "Not now", style: "cancel" },
+    { text: "Go to Home", onPress: () => navigation.navigate("Home") },
+  ]);
+
+  const post = (message: string, attached: NativeUploadFile[]) => {
+    sendChatMessage({ conversationId: conversation.id, senderId: accountId, recipientCount: room.recipientCount, text: message, replyToMessageId: replyingTo?.id ?? null, files: attached });
+    setReplyingTo(null);
+    toNewest();
+  };
+  const send = () => {
+    if (!checkedIn) { askCheckIn(); return; }
+    if (!text.trim() && !files.length) return;
+    post(text.trim(), files);
+    setText("");
+    setFiles([]);
+    room.stopTyping();
+  };
+  const sendVoice = (draft: VoiceDraft) => {
+    if (!checkedIn) { askCheckIn(); return; }
+    post("", [{ uri: draft.uri, name: draft.name, type: "audio/mp4" }]);
+  };
+
+  const attach = async () => {
+    const selection = await ImagePicker.launchImageLibraryAsync({ mediaTypes: ["images", "videos"], quality: 1, selectionLimit: 1 });
+    const picked = selection.canceled ? null : selection.assets[0];
+    if (!picked) return;
+    if (files.length >= MAX_FILES) { setNotice(`You can send up to ${MAX_FILES} files at once.`); return; }
+    const isVideo = picked.type === "video" || picked.mimeType?.startsWith("video/");
+    const megabytes = isVideo ? 25 : 10;
+    if (picked.fileSize && picked.fileSize > megabytes * 1024 * 1024) { setNotice(`Choose a ${isVideo ? "video" : "photo"} of ${megabytes} MB or less.`); return; }
+    if (isVideo && picked.mimeType !== "video/mp4" && !picked.fileName?.toLowerCase().endsWith(".mp4")) { setNotice("Choose an MP4 video so it plays on every phone."); return; }
+    setAttaching(true);
+    try {
+      const file = isVideo
+        ? { uri: picked.uri, name: picked.fileName?.toLowerCase().endsWith(".mp4") ? picked.fileName : `chat-video-${Date.now()}.mp4`, type: "video/mp4" }
+        : await prepareImageForUpload(picked, { prefix: "chat", maxDimension: 1920, quality: 0.8 });
+      setFiles((current) => [...current, file]);
+    } catch (reason) {
+      setNotice(userFacingError(reason, "This file could not be attached. Please try another one."));
+    } finally {
+      setAttaching(false);
+    }
+  };
+
+  // A tap on a reply: goes to the message it answers, loading older ones when needed.
+  const rowsRef = useRef(rows);
+  rowsRef.current = rows;
+  const loadOlderRef = useRef(loadOlder);
+  loadOlderRef.current = loadOlder;
+  const jump = useCallback(async (id: string) => {
+    const find = () => rowsRef.current.findIndex((row) => row.message.id === id);
+    for (let page = 0; page < PAGES_BACK && find() < 0; page += 1) {
+      await loadOlderRef.current();
+      await new Promise((resolve) => setTimeout(resolve, 60));
+    }
+    const index = find();
+    if (index < 0) { setNotice("That message is too far back to show here."); return; }
+    listRef.current?.scrollToIndex({ animated: true, index, viewPosition: 0.5 });
+    setMarked(id);
+  }, []);
+  useEffect(() => {
+    if (!marked) return;
+    const timer = setTimeout(() => setMarked(""), MARK_MS);
+    return () => clearTimeout(timer);
+  }, [marked]);
+  // Rows far away have no height yet: go near them first, then to the exact one.
+  const onScrollFailed = ({ index, averageItemLength }: { index: number; averageItemLength: number }) => {
+    listRef.current?.scrollToOffset({ animated: false, offset: index * averageItemLength });
+    setTimeout(() => listRef.current?.scrollToIndex({ animated: true, index, viewPosition: 0.5 }), 120);
+  };
+
+  // Bubbles redraw only when their own message changes, so these stay the same object.
+  const callBack = useRef(() => undefined as void);
+  callBack.current = () => void startCall(conversation);
+  const actions = useMemo<BubbleActions>(() => ({
+    open: (message, place) => setSelected({ message, place }),
+    reply: setReplyingTo,
+    share: setForwarding,
+    jump: (id) => void jump(id),
+    like: canReact && checkedIn ? (message) => void react(message, "❤️") : null,
+    retry: (message) => { if (message.clientMutationId) retryChatMessage(message.clientMutationId); },
+    callBack: () => callBack.current(),
+    view: (attachment) => {
+      stopVoice();
+      void (Session.isFresh() ? Promise.resolve(true) : refreshSession()).catch(() => false).then(() => setViewing(attachment));
+    },
+  }), [canReact, checkedIn, jump, react]);
+  const renderItem = useCallback<ListRenderItem<TimelineRow>>(({ item, index }) => (
+    <MessageBubble accountId={accountId} actions={actions} group={group} marked={marked === item.message.id} newest={index === 0} parent={item.message.replyToMessageId ? byId.get(item.message.replyToMessageId) ?? null : null} reveal={reveal} row={item} />
+  ), [accountId, actions, byId, group, marked, reveal]);
+
+  const closeSearch = () => { setSearching(false); setQuery(""); };
+  useEffect(() => {
+    if (!searching) return;
+    const back = BackHandler.addEventListener("hardwareBackPress", () => { closeSearch(); return true; });
+    return () => back.remove();
+  }, [searching]);
+  const chosen = selected?.message ?? null;
+  const menu = useMemo<MenuItem[]>(() => {
+    if (!chosen) return [];
+    const item = (icon: MenuItem["icon"], label: string, run: () => void, danger = false): MenuItem => ({ icon, label, danger, onPress: () => { setSelected(null); run(); } });
+    const copy = chosen.text ? [item("copy", "Copy", () => { Clipboard.setString(chosen.text); setNotice("Copied."); })] : [];
+    if (chosen.id.startsWith("pending:")) {
+      return chosen.delivery?.state === "FAILED"
+        ? [item("refresh-cw", "Try again", () => actions.retry(chosen)), ...copy, item("trash-2", "Delete", () => { if (chosen.clientMutationId) discardChatMessage(chosen.clientMutationId); }, true)]
+        : copy;
+    }
+    if (chosen.kind === "CALL") return [item("phone", "Call again", () => callBack.current())];
+    return [
+      ...(checkedIn ? [item("corner-up-left", "Reply", () => setReplyingTo(chosen))] : []),
+      ...(checkedIn && (chosen.text || chosen.attachments?.length) ? [item("send", "Forward", () => setForwarding(chosen))] : []),
+      ...copy,
+    ];
+  }, [actions, checkedIn, chosen]);
+  const menuNote = (message: ChatMessage) => {
+    const day = dayLabel(new Date(message.createdAt), new Date());
+    const who = Object.entries(message.reactions ?? {}).map(([id, emoji]) => `${emoji} ${id === accountId ? "You" : members.find((member) => member.id === id)?.name.split(/\s+/)[0] || "Colleague"}`);
+    // In a chat of two it is plain who reacted; the time says more.
+    if (group && who.length) return who.join("  ");
+    const seen = message.senderId === accountId && message.delivery?.state === "READ" ? group ? `, seen by ${message.delivery.readByCount} of ${message.delivery.recipientCount}` : ", seen" : "";
+    return `${day}, ${clockTime(message.createdAt)}${seen}`;
+  };
 
   return (
     <SafeAreaView edges={["top", "left", "right", "bottom"]} style={styles.safe}>
       <KeyboardAvoidingView behavior={Platform.OS === "ios" ? "padding" : "height"} style={styles.shell}>
-        <View style={styles.header}>
-          <Pressable accessibilityLabel="Back to chats" onPress={() => navigation.goBack()} style={styles.backButton}><Feather color="#D8B26A" name="arrow-left" size={22} /></Pressable>
-          <View style={styles.headerAvatar}>{conversation.type === "GROUP" ? <Feather color="#D8B26A" name="users" size={20} /> : <Text style={styles.headerInitials}>{initials(title)}</Text>}<View style={[styles.headerPresence, peer && onlineUserIds.has(peer.id) && styles.headerPresenceLive]} /></View>
-          <View style={styles.headerCopy}><Text numberOfLines={1} style={styles.headerTitle}>{title}</Text><Text style={styles.headerStatus}>{typingNames.length ? `${typingNames.join(", ")} typing…` : status}</Text></View>
-          <Pressable accessibilityLabel={`Audio call ${title}`} onPress={() => void startCall(conversation)} style={styles.callButton}><Feather color="#F2D089" name="phone" size={18} /></Pressable>
-          <Pressable accessibilityLabel="Search messages" onPress={() => setSearchVisible((current) => !current)} style={styles.headerAction}><Feather color="#D8B26A" name={searchVisible ? "x" : "search"} size={18} /></Pressable>
-          <View style={[styles.liveChip, connected && styles.liveChipConnected]}><View style={[styles.liveDot, connected && styles.liveDotConnected]} /><Text style={[styles.liveText, connected && styles.liveTextConnected]}>{connected ? "LIVE" : "SYNC"}</Text></View>
-        </View>
-
-        {searchVisible ? <View style={styles.searchBar}><Feather color="#7D8A84" name="search" size={16} /><TextInput accessibilityLabel="Search this conversation" onChangeText={setSearchQuery} onSubmitEditing={() => void loadMessages(false, searchQuery)} placeholder="Search this conversation" placeholderTextColor="#66736D" returnKeyType="search" style={styles.searchInput} value={searchQuery} /><Pressable onPress={() => { setSearchQuery(""); void loadMessages(); }}><Text style={styles.searchClear}>Clear</Text></Pressable></View> : null}
-
-        {error ? <View style={styles.error}><Text style={styles.errorText}>{error}</Text></View> : null}
-
-        {loading ? <View style={styles.loading}><ActivityIndicator color="#D8B26A" /><Text style={styles.loadingText}>Loading secure conversation…</Text></View> : (
-          <FlatList
-            contentContainerStyle={messages.length ? styles.messageList : styles.emptyList}
-            data={messages}
-            keyExtractor={(item) => item.id}
-            ListEmptyComponent={<View style={styles.empty}><Feather color="#D8B26A" name="message-circle" size={29} /><Text style={styles.emptyTitle}>Start the conversation</Text><Text style={styles.emptyBody}>Messages appear here instantly across web and mobile.</Text></View>}
-            onContentSizeChange={() => listRef.current?.scrollToEnd({ animated: false })}
-            ref={listRef}
-            renderItem={({ item }) => {
-              const mine = item.senderId === account?.id;
-              const parent = item.replyToMessageId ? messageById.get(item.replyToMessageId) : null;
-              const delivery = item.delivery?.state || (item.id.startsWith("pending:") ? "PENDING" : "DELIVERED");
-              return <Pressable delayLongPress={350} onLongPress={() => showMessageActions(item)} style={[styles.bubble, mine ? styles.bubbleMine : styles.bubbleOther, delivery === "PENDING" && styles.bubblePending]}>
-                {!mine && conversation.type === "GROUP" ? <Text style={styles.senderName}>{item.sender?.name || "Colleague"}</Text> : null}
-                {parent ? <View style={styles.quote}><Text numberOfLines={2} style={styles.quoteText}>{parent.sender?.name || (parent.senderId === account?.id ? "You" : "Colleague")}: {parent.text || "Attachment"}</Text></View> : null}
-                {item.forwardedFromMessageId ? <View style={styles.forwarded}><Feather color="#9BA8A1" name="corner-up-right" size={11} /><Text style={styles.forwardedText}>Forwarded</Text></View> : null}
-                {item.kind === "CALL" && item.call ? <View style={styles.callHistory}><View style={styles.callHistoryIcon}><Feather color="#F2D089" name={item.call.status === "MISSED" ? "phone-missed" : item.call.status === "COMPLETED" ? "phone-call" : "phone-off"} size={18} /></View><View style={styles.callHistoryCopy}><Text style={styles.callHistoryTitle}>{item.call.status === "MISSED" ? "Missed audio call" : item.call.status === "DECLINED" ? "Audio call declined" : item.call.status === "CANCELLED" ? "Audio call cancelled" : "Audio call"}</Text><Text style={styles.callHistoryMeta}>{item.call.status === "COMPLETED" ? `Duration ${formatCallDuration(item.call.durationSeconds)}` : "Tap the call button above to reconnect"}</Text></View></View> : item.text ? <Text style={[styles.messageText, mine && styles.messageTextMine]}>{item.text}</Text> : null}
-                {item.attachments?.map((attachment) => attachment.mimeType.startsWith("image/") && accessToken ? <AuthenticatedImage cacheKey={attachment.id} key={attachment.id} path={`/api/chat-attachments?id=${encodeURIComponent(attachment.id)}`} resizeMode="cover" style={styles.messageImage} /> : attachment.mimeType.startsWith("video/") && accessToken ? <VideoAttachment accessToken={accessToken} attachment={attachment} key={attachment.id} /> : attachment.mimeType.startsWith("audio/") && accessToken ? <VoiceAttachment accessToken={accessToken} attachment={attachment} key={attachment.id} /> : <View key={attachment.id} style={styles.fileAttachment}><Feather color="#D8B26A" name="paperclip" size={15} /><Text style={styles.fileName}>{attachment.filename}</Text></View>)}
-                <View style={styles.messageMeta}><Text style={[styles.messageTime, mine && styles.messageTimeMine]}>{messageTime(item.createdAt)}</Text>{mine ? <><Feather color={delivery === "PENDING" ? "#819089" : "#9FD5B9"} name={delivery === "PENDING" ? "clock" : delivery === "READ" ? "check-circle" : "check"} size={13} /><Text style={styles.deliveryText}>{delivery === "PENDING" ? "Saved" : delivery === "READ" ? conversation.type === "GROUP" ? `Read ${item.delivery?.readByCount || 1}/${item.delivery?.recipientCount || 1}` : "Read" : "Delivered"}</Text></> : null}</View>
-              </Pressable>;
-            }}
-            showsVerticalScrollIndicator={false}
-          />
+        {searching ? (
+          <View style={styles.header}>
+            <Pressable accessibilityLabel="Close search" accessibilityRole="button" hitSlop={8} onPress={closeSearch} style={styles.headerButton}><Feather color={c.text} name="arrow-left" size={23} /></Pressable>
+            <TextInput accessibilityLabel="Search this conversation" autoFocus onChangeText={setQuery} placeholder="Search this conversation" placeholderTextColor={c.muted} returnKeyType="search" style={styles.searchInput} value={query} />
+            {query ? <Pressable accessibilityLabel="Clear search" accessibilityRole="button" hitSlop={8} onPress={() => setQuery("")} style={styles.headerButton}><Feather color={c.muted} name="x" size={20} /></Pressable> : null}
+          </View>
+        ) : (
+          <View style={styles.header}>
+            <Pressable accessibilityLabel="Back to chats" accessibilityRole="button" hitSlop={8} onPress={() => navigation.goBack()} style={styles.headerButton}><Feather color={c.text} name="arrow-left" size={23} /></Pressable>
+            <Avatar group={group} name={title} online={Boolean(peer && onlineUserIds.has(peer.id))} photoKey={peer?.photoKey} size={38} />
+            <View style={styles.headerCopy}>
+              <Text numberOfLines={1} style={styles.headerTitle}>{title}</Text>
+              <Text numberOfLines={1} style={styles.headerStatus}>{status}</Text>
+            </View>
+            <Pressable accessibilityLabel="Search messages" accessibilityRole="button" hitSlop={4} onPress={() => setSearching(true)} style={styles.headerButton}><Feather color={c.text} name="search" size={21} /></Pressable>
+            <Pressable accessibilityLabel={`Audio call ${title}`} accessibilityRole="button" hitSlop={4} onPress={() => void startCall(conversation)} style={styles.headerButton}><Feather color={c.text} name="phone" size={21} /></Pressable>
+          </View>
         )}
 
-        {replyingTo ? <View style={styles.replyPreview}><Feather color="#D8B26A" name="corner-up-left" size={17} /><View style={styles.replyCopy}><Text style={styles.replyLabel}>Replying to {replyingTo.senderId === account?.id ? "your message" : replyingTo.sender?.name || "message"}</Text><Text numberOfLines={1} style={styles.replyText}>{replyingTo.text || "Attachment"}</Text></View><Pressable accessibilityLabel="Cancel reply" onPress={() => setReplyingTo(null)}><Feather color="#7F8C86" name="x" size={20} /></Pressable></View> : null}
-        {pendingAttachments.length ? <View style={styles.pendingAttachments}>{pendingAttachments.map((attachment) => <View key={attachment.id} style={styles.pendingAttachment}><Feather color="#D8B26A" name={attachment.mimeType.startsWith("audio/") ? "mic" : attachment.mimeType.startsWith("video/") ? "video" : "image"} size={14} /><Text numberOfLines={1} style={styles.pendingAttachmentName}>{attachment.mimeType.startsWith("audio/") ? "Voice message ready" : attachment.filename}</Text><Pressable onPress={() => setPendingAttachments((current) => current.filter((item) => item.id !== attachment.id))}><Feather color="#8B9892" name="x" size={16} /></Pressable></View>)}</View> : null}
-        {recorderState.isRecording ? <View style={styles.recordingBar}><View style={styles.recordingDot} /><Text style={styles.recordingText}>Recording voice message · {Math.floor(recorderState.durationMillis / 1000)}s</Text><Text style={styles.recordingStop}>Tap mic to finish</Text></View> : null}
-
-        {checkedIn ? <>
-          <View style={styles.composer}>
-            <Pressable accessibilityLabel="Attach photo or video" disabled={uploading} onPress={() => void chooseAttachment()} style={styles.attachButton}>{uploading ? <ActivityIndicator color="#D8B26A" size="small" /> : <Feather color="#D8B26A" name="paperclip" size={20} />}</Pressable>
-            <Pressable accessibilityLabel={recorderState.isRecording ? "Finish voice message" : "Record voice message"} disabled={uploading} onPress={() => void toggleRecording()} style={[styles.voiceButton, recorderState.isRecording && styles.voiceButtonActive]}><Feather color={recorderState.isRecording ? "#F4F1E9" : "#D8B26A"} name={recorderState.isRecording ? "square" : "mic"} size={18} /></Pressable>
-            <TextInput
-              accessibilityLabel="Message"
-              maxLength={5000}
-              multiline
-              onChangeText={onTextChange}
-              placeholder="Write a message…"
-              placeholderTextColor="#66736D"
-              style={styles.input}
-              value={text}
+        <View style={styles.shell}>
+          {!loaded && !messages.length ? <ActivityIndicator color={c.ink} style={styles.center} /> : rows.length ? (
+            <FlatList
+              contentContainerStyle={styles.list}
+              data={rows}
+              initialNumToRender={14}
+              inverted
+              keyboardShouldPersistTaps="handled"
+              keyExtractor={(item) => item.message.clientMutationId || item.message.id}
+              ListHeaderComponent={typing && !found ? <TypingDots person={members.find((member) => member.id === typingUserIds[0]) ?? null} /> : null}
+              maintainVisibleContentPosition={{ autoscrollToTopThreshold: 120, minIndexForVisible: 0 }}
+              maxToRenderPerBatch={12}
+              onEndReached={() => { if (!found) void loadOlder(); }}
+              onEndReachedThreshold={0.6}
+              onScroll={onScroll}
+              onScrollToIndexFailed={onScrollFailed}
+              ref={listRef}
+              removeClippedSubviews={false}
+              renderItem={renderItem}
+              scrollEventThrottle={16 /* Slower ones may skip the last event, so the end is never seen. */}
+              showsVerticalScrollIndicator={false}
+              windowSize={9}
             />
-            <Pressable accessibilityLabel="Send message" disabled={sending || (!text.trim() && pendingAttachments.length === 0)} onPress={() => void send()} style={[styles.sendButton, (sending || (!text.trim() && pendingAttachments.length === 0)) && styles.sendButtonDisabled]}>{sending ? <ActivityIndicator color="#07120F" size="small" /> : <Feather color="#07120F" name="send" size={19} />}</Pressable>
-          </View>
-          <View style={styles.hintRow}><Feather color="#66736D" name="corner-up-left" size={11} /><Text style={styles.hint}>Long-press a message to reply</Text></View>
-        </> : <Pressable accessibilityLabel="Check in to enable messaging" onPress={showCheckInRequired} style={styles.lockedComposer}>
-          <View style={styles.lockedIcon}><Feather color="#D8B26A" name="lock" size={18} /></View>
-          <View style={styles.lockedCopy}><Text style={styles.lockedTitle}>Check in to message</Text><Text style={styles.lockedText}>Messaging is available during an active work session.</Text></View>
-          <Feather color="#7D8A84" name="chevron-right" size={20} />
-        </Pressable>}
+          ) : (
+            <View style={styles.empty}>
+              <Text style={styles.emptyTitle}>{found ? "No messages found" : "No messages yet"}</Text>
+              <Text style={styles.emptyBody}>{found ? "Try another word." : `Say hello to ${title}.`}</Text>
+            </View>
+          )}
+          {away && rows.length ? (
+            <Pressable accessibilityLabel={newBelow ? `${newBelow} new message${newBelow > 1 ? "s" : ""}. Go to the newest` : "Go to the newest message"} accessibilityRole="button" hitSlop={6} onPress={jumpToNewest} style={({ pressed }) => [styles.jump, pressed && styles.pressed]}>
+              <Feather color={c.ink} name="arrow-down" size={20} />
+              {newBelow ? <View style={styles.jumpCount}><Text style={styles.jumpCountText}>{Math.min(99, newBelow)}</Text></View> : null}
+            </Pressable>
+          ) : null}
+          {notice ? <View pointerEvents="none" style={styles.noticeRow}><Text style={styles.notice}>{notice}</Text></View> : null}
+        </View>
 
-        <Modal animationType="fade" onRequestClose={() => setForwardingMessage(null)} transparent visible={Boolean(forwardingMessage)}>
-          <View style={styles.modalShade}><View style={styles.forwardSheet}><View style={styles.forwardHeader}><View><Text style={styles.forwardKicker}>FORWARD MESSAGE</Text><Text style={styles.forwardTitle}>Choose a conversation</Text></View><Pressable accessibilityLabel="Close forward menu" onPress={() => setForwardingMessage(null)}><Feather color="#9AA69F" name="x" size={21} /></Pressable></View>{forwardTargets.length ? forwardTargets.map((target) => <Pressable disabled={forwardBusy} key={target.id} onPress={() => void forwardTo(target)} style={styles.forwardTarget}><View style={styles.forwardAvatar}><Feather color="#D8B26A" name={target.type === "GROUP" ? "users" : "user"} size={16} /></View><Text numberOfLines={1} style={styles.forwardTargetText}>{target.name || target.members?.filter((member) => member.id !== account?.id).map((member) => member.name).join(", ") || "Direct chat"}</Text><Feather color="#718079" name="chevron-right" size={18} /></Pressable>) : <Text style={styles.forwardEmpty}>No other conversations are available.</Text>}</View></View>
-        </Modal>
+        {searching ? null : checkedIn ? (
+          <Composer
+            accountId={accountId}
+            attaching={attaching}
+            files={files}
+            onAttach={() => void attach()}
+            onCancelReply={() => setReplyingTo(null)}
+            onHint={setNotice}
+            onRemoveFile={(uri) => setFiles((current) => current.filter((file) => file.uri !== uri))}
+            onSend={send}
+            onSendVoice={sendVoice}
+            onText={(next) => { setText(next); if (next) room.noteTyping(); }}
+            replyingTo={replyingTo}
+            text={text}
+            voice={voice}
+          />
+        ) : (
+          <Pressable accessibilityLabel="Check in to enable messaging" accessibilityRole="button" onPress={() => navigation.navigate("Home")} style={({ pressed }) => [styles.locked, pressed && styles.pressed]}>
+            <Feather color={c.ink} name="lock" size={18} />
+            <Text style={styles.lockedText}>Check in to send messages</Text>
+            <Feather color={c.muted} name="chevron-right" size={19} />
+          </Pressable>
+        )}
       </KeyboardAvoidingView>
+
+      <MessageMenu
+        items={menu}
+        accountId={accountId}
+        note={chosen ? menuNote(chosen) : ""}
+        onClose={() => setSelected(null)}
+        onReact={chosen && canReact && checkedIn && chosen.kind !== "CALL" && !chosen.id.startsWith("pending:") ? (emoji) => { setSelected(null); void react(chosen, emoji); } : null}
+        reaction={chosen?.reactions?.[accountId] ?? null}
+        target={selected ? { ...selected, parent: selected.message.replyToMessageId ? byId.get(selected.message.replyToMessageId) ?? null : null } : null}
+      />
+      <ForwardSheet accountId={accountId} message={forwarding} onClose={() => setForwarding(null)} onProblem={setNotice} />
+      <MediaViewer attachment={viewing} onClose={() => setViewing(null)} />
     </SafeAreaView>
   );
 }
 
-function VoiceAttachment({ attachment, accessToken }: { attachment: ChatAttachment; accessToken: string }) {
-  const player = useAudioPlayer(undefined, { updateInterval: 100 });
-  const status = useAudioPlayerStatus(player);
-  const [ready, setReady] = useState(false);
-  const [reloadKey, setReloadKey] = useState(0);
-  const [playbackError, setPlaybackError] = useState("");
-  useEffect(() => {
-    let active = true;
-    const prepare = async () => {
-      try {
-        setReady(false);
-        setPlaybackError("");
-        const destination = new File(Paths.cache, `harrington-voice-${attachment.id}.m4a`);
-        if (!destination.exists) {
-          await File.downloadFileAsync(
-            `${ENV.BASE_URL}/api/chat-attachments?id=${encodeURIComponent(attachment.id)}`,
-            destination,
-            { headers: { Authorization: `Bearer ${accessToken}` }, idempotent: true },
-          );
-        }
-        if (!active) return;
-        player.replace({ uri: destination.uri, name: attachment.filename });
-        setReady(true);
-      } catch {
-        if (active) setPlaybackError("Could not load · tap to retry");
-      }
-    };
-    void prepare();
-    return () => {
-      active = false;
-    };
-  }, [accessToken, attachment.filename, attachment.id, player, reloadKey]);
-  useEffect(() => {
-    setPlaybackError(status.error ? "Could not play · tap to retry" : "");
-  }, [status.error]);
-  const duration = status.duration > 0
-    ? `${Math.floor(status.duration / 60)}:${String(Math.floor(status.duration % 60)).padStart(2, "0")}`
-    : !ready || status.isBuffering ? "Loading voice…" : "Voice message";
-  const toggle = async () => {
-    try {
-      setPlaybackError("");
-      if (!ready) {
-        setReloadKey((value) => value + 1);
-        return;
-      }
-      if (status.playing) player.pause();
-      else {
-        await setAudioModeAsync(PLAYBACK_AUDIO_MODE);
-        if (status.didJustFinish) await player.seekTo(0);
-        player.play();
-      }
-    } catch {
-      setPlaybackError("Could not play · tap to retry");
-    }
-  };
-  return <Pressable accessibilityLabel={status.playing ? "Pause voice message" : "Play voice message"} disabled={!ready && !playbackError} onPress={() => void toggle()} style={styles.voiceAttachment}><View style={styles.voicePlay}>{(!ready || status.isBuffering) && !status.playing ? <ActivityIndicator color="#07120F" size="small" /> : <Feather color="#07120F" name={status.playing ? "pause" : "play"} size={15} />}</View><View style={styles.voiceCopy}><View style={styles.voiceWave}><View style={[styles.voiceProgress, { width: status.duration > 0 ? `${Math.min(100, (status.currentTime / status.duration) * 100)}%` : "0%" }]} /></View><Text style={[styles.voiceDuration, playbackError && styles.voiceError]}>{playbackError || duration}</Text></View></Pressable>;
-}
-
-function VideoAttachment({ attachment, accessToken }: { attachment: ChatAttachment; accessToken: string }) {
-  const source = useMemo(() => ({
-    uri: `${ENV.BASE_URL}/api/chat-attachments?id=${encodeURIComponent(attachment.id)}`,
-    headers: { Authorization: `Bearer ${accessToken}` },
-    contentType: "progressive" as const,
-    metadata: { title: attachment.filename },
-  }), [accessToken, attachment.filename, attachment.id]);
-  const player = useVideoPlayer(source, (instance) => {
-    instance.loop = false;
-  });
-  return <View style={styles.videoAttachment}><VideoView contentFit="contain" nativeControls player={player} style={styles.messageVideo} surfaceType="textureView" /><View style={styles.videoCaption}><Feather color="#D8B26A" name="video" size={13} /><Text numberOfLines={1} style={styles.videoName}>{attachment.filename}</Text></View></View>;
-}
-
-const styles = StyleSheet.create({
-  safe: { backgroundColor: "#07120F", flex: 1 },
+const useStyles = makeStyles((c) => ({
+  safe: { backgroundColor: c.bg, flex: 1 },
   shell: { flex: 1 },
-  header: { alignItems: "center", borderBottomColor: "rgba(216,178,106,0.18)", borderBottomWidth: 1, flexDirection: "row", gap: 11, minHeight: 76, paddingHorizontal: 14 },
-  backButton: { alignItems: "center", height: 44, justifyContent: "center", width: 38 },
-  headerAvatar: { alignItems: "center", backgroundColor: "#123A2D", borderRadius: 22, height: 44, justifyContent: "center", width: 44 },
-  headerInitials: { color: "#D8B26A", fontFamily: fonts.bold, fontSize: 12 },
-  headerPresence: { backgroundColor: "#69756F", borderColor: "#07120F", borderRadius: 5, borderWidth: 2, bottom: -1, height: 10, position: "absolute", right: -1, width: 10 },
-  headerPresenceLive: { backgroundColor: "#53A97C" },
-  headerCopy: { flex: 1 },
-  headerTitle: { color: "#F4F1E9", fontFamily: fonts.semibold, fontSize: 16 },
-  headerStatus: { color: "#95A19C", fontFamily: fonts.regular, fontSize: 11, marginTop: 3 },
-  headerAction: { alignItems: "center", borderRadius: 17, height: 34, justifyContent: "center", width: 34 },
-  callButton: { alignItems: "center", backgroundColor: "rgba(216,178,106,0.10)", borderColor: "rgba(216,178,106,0.22)", borderRadius: 17, borderWidth: 1, height: 34, justifyContent: "center", width: 34 },
-  liveChip: { alignItems: "center", backgroundColor: "#16211D", borderRadius: 999, flexDirection: "row", gap: 5, paddingHorizontal: 8, paddingVertical: 6 },
-  liveChipConnected: { backgroundColor: "#103C2D" },
-  liveDot: { backgroundColor: "#6F7A75", borderRadius: 3, height: 6, width: 6 },
-  liveDotConnected: { backgroundColor: "#53A97C" },
-  liveText: { color: "#8E9A95", fontFamily: fonts.bold, fontSize: 9, letterSpacing: 0.6 },
-  liveTextConnected: { color: "#9FD5B9" },
-  searchBar: { alignItems: "center", backgroundColor: "#0E1C17", borderBottomColor: "rgba(216,178,106,0.16)", borderBottomWidth: 1, flexDirection: "row", gap: 9, minHeight: 50, paddingHorizontal: 16 },
-  searchInput: { color: "#F4F1E9", flex: 1, fontFamily: fonts.regular, fontSize: 12, minHeight: 42 },
-  searchClear: { color: "#D8B26A", fontFamily: fonts.bold, fontSize: 10 },
-  error: { backgroundColor: "#341C1A", borderBottomColor: "rgba(181,70,60,0.45)", borderBottomWidth: 1, paddingHorizontal: 16, paddingVertical: 10 },
-  errorText: { color: "#F2C9C4", fontFamily: fonts.medium, fontSize: 12, lineHeight: 18 },
-  loading: { alignItems: "center", flex: 1, gap: 10, justifyContent: "center" },
-  loadingText: { color: "#8E9A95", fontFamily: fonts.regular, fontSize: 12 },
-  messageList: { gap: 8, padding: 16, paddingBottom: 24, paddingTop: 22 },
-  emptyList: { flexGrow: 1 },
-  empty: { alignItems: "center", flex: 1, gap: 9, justifyContent: "center", padding: 24 },
-  emptyTitle: { color: "#F4F1E9", fontFamily: fonts.semibold, fontSize: 20 },
-  emptyBody: { color: "#8E9A95", fontFamily: fonts.regular, fontSize: 12, lineHeight: 19, textAlign: "center" },
-  bubble: { maxWidth: "83%", padding: 12 },
-  bubbleMine: { alignSelf: "flex-end", backgroundColor: "#0F583E", borderColor: "rgba(216,178,106,0.24)", borderRadius: 18, borderTopRightRadius: 5, borderWidth: 1 },
-  bubbleOther: { alignSelf: "flex-start", backgroundColor: "#14211D", borderColor: "rgba(255,255,255,0.08)", borderRadius: 18, borderTopLeftRadius: 5, borderWidth: 1 },
-  bubblePending: { opacity: 0.78 },
-  senderName: { color: "#D8B26A", fontFamily: fonts.bold, fontSize: 11, marginBottom: 5 },
-  quote: { backgroundColor: "rgba(0,0,0,0.16)", borderLeftColor: "#D8B26A", borderLeftWidth: 2, borderRadius: 7, marginBottom: 7, padding: 7 },
-  quoteText: { color: "#AEB8B3", fontFamily: fonts.regular, fontSize: 11, lineHeight: 16 },
-  forwarded: { alignItems: "center", flexDirection: "row", gap: 4, marginBottom: 5 },
-  forwardedText: { color: "#9BA8A1", fontFamily: fonts.medium, fontSize: 10 },
-  messageText: { color: "#E4E8E5", fontFamily: fonts.regular, fontSize: 13, lineHeight: 20 },
-  messageTextMine: { color: "#F5F2EA" },
-  callHistory: { alignItems: "center", flexDirection: "row", gap: 10, minWidth: 205, paddingVertical: 2 },
-  callHistoryIcon: { alignItems: "center", backgroundColor: "rgba(216,178,106,0.12)", borderRadius: 19, height: 38, justifyContent: "center", width: 38 },
-  callHistoryCopy: { flex: 1 },
-  callHistoryTitle: { color: "#F4F1E9", fontFamily: fonts.semibold, fontSize: 12 },
-  callHistoryMeta: { color: "#98A49E", fontFamily: fonts.regular, fontSize: 9, lineHeight: 13, marginTop: 3 },
-  messageMeta: { alignItems: "center", alignSelf: "flex-end", flexDirection: "row", gap: 4, marginTop: 7 },
-  messageTime: { color: "#80908A", fontFamily: fonts.regular, fontSize: 10 },
-  messageTimeMine: { color: "#A8C7B7" },
-  deliveryText: { color: "#A8C7B7", fontFamily: fonts.medium, fontSize: 9 },
-  messageImage: { borderRadius: 11, height: 170, marginTop: 8, width: 220 },
-  videoAttachment: { backgroundColor: "#08120F", borderRadius: 11, marginTop: 8, overflow: "hidden", width: 240 },
-  messageVideo: { height: 170, width: "100%" },
-  videoCaption: { alignItems: "center", flexDirection: "row", gap: 6, paddingHorizontal: 10, paddingVertical: 7 },
-  videoName: { color: "#BEC8C3", flex: 1, fontFamily: fonts.medium, fontSize: 10 },
-  fileAttachment: { alignItems: "center", flexDirection: "row", gap: 7, marginTop: 8 },
-  fileName: { color: "#D8B26A", flex: 1, fontFamily: fonts.medium, fontSize: 12 },
-  voiceAttachment: { alignItems: "center", backgroundColor: "rgba(0,0,0,0.14)", borderRadius: 12, flexDirection: "row", gap: 9, marginTop: 8, minWidth: 210, padding: 9 },
-  voicePlay: { alignItems: "center", backgroundColor: "#D8B26A", borderRadius: 17, height: 34, justifyContent: "center", width: 34 },
-  voiceCopy: { flex: 1 },
-  voiceWave: { backgroundColor: "rgba(244,241,233,0.15)", borderRadius: 2, height: 4, overflow: "hidden" },
-  voiceProgress: { backgroundColor: "#D8B26A", height: "100%" },
-  voiceDuration: { color: "#AAB5AF", fontFamily: fonts.medium, fontSize: 9, marginTop: 5 },
-  voiceError: { color: "#E9A29A" },
-  replyPreview: { alignItems: "center", backgroundColor: "#101D19", borderTopColor: "rgba(216,178,106,0.18)", borderTopWidth: 1, flexDirection: "row", gap: 10, paddingHorizontal: 15, paddingVertical: 9 },
-  replyCopy: { flex: 1 },
-  replyLabel: { color: "#D8B26A", fontFamily: fonts.bold, fontSize: 11 },
-  replyText: { color: "#8E9A95", fontFamily: fonts.regular, fontSize: 11, marginTop: 2 },
-  pendingAttachments: { backgroundColor: "#101D19", flexDirection: "row", gap: 8, paddingHorizontal: 14, paddingTop: 8 },
-  pendingAttachment: { alignItems: "center", backgroundColor: "#172823", borderRadius: 10, flexDirection: "row", gap: 6, maxWidth: 210, paddingHorizontal: 9, paddingVertical: 7 },
-  pendingAttachmentName: { color: "#B7C0BC", flexShrink: 1, fontFamily: fonts.medium, fontSize: 11 },
-  composer: { alignItems: "flex-end", backgroundColor: "#0B1713", borderTopColor: "rgba(216,178,106,0.18)", borderTopWidth: 1, flexDirection: "row", gap: 9, paddingHorizontal: 12, paddingTop: 10 },
-  attachButton: { alignItems: "center", borderColor: "rgba(216,178,106,0.35)", borderRadius: 21, borderWidth: 1, height: 42, justifyContent: "center", width: 42 },
-  voiceButton: { alignItems: "center", borderColor: "rgba(216,178,106,0.35)", borderRadius: 21, borderWidth: 1, height: 42, justifyContent: "center", width: 42 },
-  voiceButtonActive: { backgroundColor: "#A8473D", borderColor: "#D36B61" },
-  input: { backgroundColor: "#15221E", borderColor: "rgba(255,255,255,0.08)", borderRadius: 19, borderWidth: 1, color: "#F4F1E9", flex: 1, fontFamily: fonts.regular, fontSize: 13, maxHeight: 110, minHeight: 44, paddingHorizontal: 14, paddingVertical: 10 },
-  sendButton: { alignItems: "center", backgroundColor: "#D8B26A", borderRadius: 22, height: 44, justifyContent: "center", width: 44 },
-  sendButtonDisabled: { opacity: 0.35 },
-  hintRow: { alignItems: "center", backgroundColor: "#0B1713", flexDirection: "row", gap: 5, justifyContent: "center", paddingBottom: 6, paddingTop: 4 },
-  hint: { color: "#7E8D87", fontFamily: fonts.regular, fontSize: 10, textAlign: "center" },
-  recordingBar: { alignItems: "center", backgroundColor: "#271817", flexDirection: "row", gap: 8, minHeight: 34, paddingHorizontal: 15 },
-  recordingDot: { backgroundColor: "#E06D62", borderRadius: 4, height: 8, width: 8 },
-  recordingText: { color: "#F0CEC9", flex: 1, fontFamily: fonts.medium, fontSize: 10 },
-  recordingStop: { color: "#D8B26A", fontFamily: fonts.bold, fontSize: 9 },
-  lockedComposer: { alignItems: "center", backgroundColor: "#0B1713", borderTopColor: "rgba(216,178,106,0.18)", borderTopWidth: 1, flexDirection: "row", gap: 11, minHeight: 76, paddingHorizontal: 15, paddingVertical: 11 },
-  lockedIcon: { alignItems: "center", backgroundColor: "#173129", borderColor: "rgba(216,178,106,0.28)", borderRadius: 20, borderWidth: 1, height: 40, justifyContent: "center", width: 40 },
-  lockedCopy: { flex: 1 },
-  lockedTitle: { color: "#F4F1E9", fontFamily: fonts.semibold, fontSize: 12 },
-  lockedText: { color: "#8E9A95", fontFamily: fonts.regular, fontSize: 11, lineHeight: 16, marginTop: 3 },
-  modalShade: { backgroundColor: "rgba(0,0,0,0.62)", flex: 1, justifyContent: "flex-end" },
-  forwardSheet: { backgroundColor: "#0C1A15", borderTopColor: "rgba(216,178,106,0.28)", borderTopLeftRadius: 22, borderTopRightRadius: 22, borderTopWidth: 1, maxHeight: "72%", padding: 18, paddingBottom: 30 },
-  forwardHeader: { alignItems: "center", flexDirection: "row", justifyContent: "space-between", marginBottom: 12 },
-  forwardKicker: { color: "#D8B26A", fontFamily: fonts.bold, fontSize: 9, letterSpacing: 1.2 },
-  forwardTitle: { color: "#F4F1E9", fontFamily: fonts.semibold, fontSize: 17, marginTop: 3 },
-  forwardTarget: { alignItems: "center", borderBottomColor: "rgba(255,255,255,0.08)", borderBottomWidth: 1, flexDirection: "row", gap: 10, minHeight: 58 },
-  forwardAvatar: { alignItems: "center", backgroundColor: "#173128", borderRadius: 19, height: 38, justifyContent: "center", width: 38 },
-  forwardTargetText: { color: "#E8EAE7", flex: 1, fontFamily: fonts.medium, fontSize: 12 },
-  forwardEmpty: { color: "#8E9A95", fontFamily: fonts.regular, fontSize: 12, paddingVertical: 28, textAlign: "center" },
-});
+  header: { alignItems: "center", borderBottomColor: c.line, borderBottomWidth: 1, flexDirection: "row", gap: 9, minHeight: 60, paddingHorizontal: 10 },
+  headerButton: { alignItems: "center", height: 44, justifyContent: "center", width: 40 },
+  headerCopy: { flex: 1, paddingLeft: 3 },
+  headerTitle: { color: c.text, fontFamily: fonts.semibold, fontSize: 16, lineHeight: 21 },
+  headerStatus: { color: c.muted, fontFamily: fonts.regular, fontSize: 13, lineHeight: 18 },
+  searchInput: { color: c.text, flex: 1, fontFamily: fonts.regular, fontSize: 16, minHeight: 48 },
+  center: { flex: 1 },
+  list: { paddingBottom: 12, paddingHorizontal: 14, paddingTop: 10 },
+  empty: { alignItems: "center", flex: 1, gap: 4, justifyContent: "center", padding: 30 },
+  emptyTitle: { color: c.text, fontFamily: fonts.semibold, fontSize: 17 },
+  emptyBody: { color: c.muted, fontFamily: fonts.regular, fontSize: 15, textAlign: "center" },
+  jump: { alignItems: "center", backgroundColor: c.raised, borderColor: c.line, borderRadius: 22, borderWidth: 1, bottom: 12, elevation: 3, height: 44, justifyContent: "center", position: "absolute", right: 14, width: 44 },
+  jumpCount: { alignItems: "center", backgroundColor: c.fill, borderRadius: 10, height: 20, justifyContent: "center", minWidth: 20, paddingHorizontal: 5, position: "absolute", right: -4, top: -8 },
+  jumpCountText: { color: c.onFill, fontFamily: fonts.semibold, fontSize: 11 },
+  pressed: { opacity: 0.7 },
+  noticeRow: { alignItems: "center", left: 20, position: "absolute", right: 20, top: 12 },
+  notice: { backgroundColor: c.text, borderRadius: 16, color: c.bg, fontFamily: fonts.medium, fontSize: 13.5, lineHeight: 19, overflow: "hidden", paddingHorizontal: 16, paddingVertical: 10, textAlign: "center" },
+  locked: { alignItems: "center", backgroundColor: c.surface, borderRadius: 25, flexDirection: "row", gap: 11, height: 50, marginBottom: 10, marginHorizontal: 12, marginTop: 6, paddingHorizontal: 18 },
+  lockedText: { color: c.text, flex: 1, fontFamily: fonts.medium, fontSize: 15 },
+}));

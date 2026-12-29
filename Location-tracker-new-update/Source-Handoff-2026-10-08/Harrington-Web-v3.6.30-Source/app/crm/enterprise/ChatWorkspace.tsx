@@ -20,7 +20,7 @@ function ChatAttachmentView({ attachment }: { attachment: ChatAttachment }) {
     return <div className="chat-message-media"><video aria-label={`Video attachment ${attachment.filename}`} controls playsInline preload="metadata" src={href} /><small><Paperclip size={13} />{attachment.filename}</small></div>;
   }
   if (attachment.mimeType.startsWith("audio/")) {
-    return <div className="chat-message-media chat-message-audio"><audio aria-label={`Voice message ${attachment.filename}`} controls preload="metadata" src={href} /><small>{attachment.filename}</small></div>;
+    return <div className="chat-message-media chat-message-audio"><audio aria-label="Voice message" controls preload="metadata" src={href} /><small>Voice message</small></div>;
   }
   return <a href={href} target="_blank" rel="noreferrer"><Paperclip size={15} />{attachment.filename} · {Math.max(1, Math.round(attachment.sizeBytes / 1024))} KB</a>;
 }
@@ -40,6 +40,7 @@ export function ChatWorkspace({ actor, api, notify }: ModuleProps) {
     locationShared?: boolean;
     sender?: Person | null;
     attachments?: Attachment[];
+    reactions?: Record<string, string>;
   };
 
   const [conversations, setConversations] = useState<Conversation[]>([]);
@@ -112,6 +113,10 @@ export function ChatWorkspace({ actor, api, notify }: ModuleProps) {
       setMessages((current) => current.map((message) => message.id === payload.messageId
         ? { ...message, location: payload.location, locationShared: true }
         : message));
+    });
+    socket.on("message:reaction", (payload: { conversationId?: string; messageId?: string; reactions?: Record<string, string> }) => {
+      if (payload.conversationId !== selectedIdRef.current) return;
+      setMessages((current) => current.map((message) => message.id === payload.messageId ? { ...message, reactions: payload.reactions } : message));
     });
     socket.on("conversation:updated", () => void load(conversationPageRef.current));
     socket.on("typing:start", (payload: { conversationId?: string; userId?: string }) => {
@@ -288,6 +293,7 @@ export function ChatWorkspace({ actor, api, notify }: ModuleProps) {
                 {message.text && <p>{message.text}</p>}
                 {message.attachments?.map((attachment) => <ChatAttachmentView attachment={attachment} key={attachment.id} />)}
                 {message.location && <a href={`https://www.openstreetmap.org/?mlat=${message.location.latitude}&mlon=${message.location.longitude}#map=17/${message.location.latitude}/${message.location.longitude}`} target="_blank" rel="noreferrer"><MapPinned size={15} />View captured location · ±{Math.round(message.location.accuracy)}m</a>}
+                {Object.keys(message.reactions || {}).length > 0 && <span className="message-reactions" aria-label="Reactions">{[...new Set(Object.values(message.reactions || {}))].join(" ")}{Object.keys(message.reactions || {}).length > 1 ? ` ${Object.keys(message.reactions || {}).length}` : ""}</span>}
                 <footer><small>{dateTime(message.createdAt)}</small><button aria-label="Reply to message" onClick={() => setReplyingTo(message)}><Reply size={14} />Reply</button></footer>
               </div>;
             })}

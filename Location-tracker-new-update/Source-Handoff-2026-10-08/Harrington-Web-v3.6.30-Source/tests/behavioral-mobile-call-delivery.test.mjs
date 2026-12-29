@@ -14,8 +14,13 @@ test("incoming calls carry a short-lived dedicated push route", async () => {
   ]);
   assert.match(runtime, /channelId:\s*"calls-v2"/);
   assert.match(runtime, /categoryId:\s*"incoming-call"/);
-  assert.match(runtime, /ttlSeconds:\s*Math\.ceil\(RING_TIMEOUT_MS/);
-  assert.match(runtime, /callId:\s*id/);
+  assert.match(runtime, /ttlSeconds:\s*remainingRingSeconds\(call\)/);
+  assert.match(runtime, /callId:\s*call\.id/);
+  // Phones that ring by themselves get a silent message; the others, and those
+  // that do not confirm ringing, get the ordinary notification.
+  assert.match(runtime, /sendSilentPushToUsers\(recipients, callAlertData\(call\), \{[^}]*ringsBySilentPush: true/);
+  assert.match(runtime, /sendPushToUsers\(recipients, plainCallAlert\(call\), \{ ringsBySilentPush: false/);
+  assert.match(runtime, /CHAT_CALL_ENDED/);
   assert.match(push, /channelId/);
   assert.match(push, /categoryId/);
   assert.match(notify, /input\.push\?\.data/);
@@ -35,8 +40,8 @@ test("installed mobile clients register push and resume calls opened from notifi
   assert.match(service, /INCOMING_CALL_CATEGORY/);
   assert.match(provider, /addNotificationResponseReceivedListener/);
   assert.match(provider, /getLastNotificationResponseAsync/);
-  assert.match(provider, /ensureRealtimeReady\(\)\.then/);
-  assert.match(realtime, /socket\.auth = \{ token: currentToken, platform: "native" \}/);
+  assert.match(provider, /openFromAlert\(alert, response\.actionIdentifier === ANSWER_CALL_ACTION\)/);
+  assert.match(realtime, /handshakeToken\(\)\.then\(\(token\) => send\(\{ token, platform: "native" \}\)\)/);
   assert.match(realtime, /transports:\s*\["polling", "websocket"\]/);
   assert.match(realtime, /tryAllTransports:\s*true/);
 });
@@ -54,11 +59,12 @@ test("phase four provides native Telecom, killed-app handoff, ICE recovery and d
   assert.match(app, /registerIncomingCallBackgroundTask/);
   assert.match(nativeCalling, /RNCallKeep\.setup/);
   assert.match(nativeCalling, /displayIncomingCall/);
-  assert.match(nativeCalling, /backToForeground/);
+  assert.match(nativeCalling, /selfManaged:\s*true/);
   assert.match(nativeCalling, /setCurrentCallActive/);
   assert.match(nativeCalling, /reportEndCallWithUUID/);
   assert.match(backgroundTask, /Notifications\.registerTaskAsync/);
-  assert.match(backgroundTask, /CHAT_CALL_INCOMING/);
+  assert.match(backgroundTask, /readIncomingCall\(payload\)/);
+  assert.match(backgroundTask, /CHAT_CALL_ENDED/);
   assert.match(provider, /NetInfo\.addEventListener/);
   assert.match(provider, /createOffer\(\{ iceRestart: true \}\)/);
   assert.match(provider, /MEDIA_CONNECTED/);
@@ -68,6 +74,7 @@ test("phase four provides native Telecom, killed-app handoff, ICE recovery and d
   assert.match(manifest, /android\.permission\.USE_FULL_SCREEN_INTENT/);
   assert.match(runtime, /call:diagnostic/);
   assert.match(runtime, /callerName: profileName/);
+  assert.match(runtime, /socket\.on\("call:ringing"/);
   assert.match(runtime, /endReason/);
 });
 
@@ -75,7 +82,7 @@ test("profile photos use a binary native transport with safe old-server fallback
   const [photos, uploads, profile] = await Promise.all([
     read("app/api/photos/route.ts"),
     readMobile("src/api/uploads.ts"),
-    readMobile("src/screens/ProfileScreen.tsx"),
+    readMobile("src/screens/ProfileDetailsScreen.tsx"),
   ]);
   assert.match(photos, /export async function PUT/);
   assert.match(photos, /request\.arrayBuffer\(\)/);

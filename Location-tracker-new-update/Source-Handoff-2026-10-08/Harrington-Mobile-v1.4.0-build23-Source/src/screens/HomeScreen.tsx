@@ -1,38 +1,31 @@
-import Feather from "@expo/vector-icons/Feather";
 import { useFocusEffect, useNavigation } from "@react-navigation/native";
 import type { NativeStackNavigationProp } from "@react-navigation/native-stack";
 import * as Crypto from "expo-crypto";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import {
-  ActivityIndicator,
-  AppState,
-  Image,
-  ImageBackground,
-  Linking,
-  Pressable,
-  ScrollView,
-  StyleSheet,
-  Text,
-  View,
-} from "react-native";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { AppState, Linking, Pressable, ScrollView, Text, View } from "react-native";
+import Feather from "@expo/vector-icons/Feather";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { ApiError, apiJson, userFacingError } from "../api/client";
 import { DevicePreferences } from "../auth/session";
 import { AppUpdateCard } from "../components/AppUpdateCard";
-import { AuthenticatedImage } from "../components/AuthenticatedImage";
+import { Avatar } from "../chat/components/Avatar";
+import { Dial } from "../components/Dial";
 import { FieldBottomNav } from "../components/FieldBottomNav";
 import { NotificationAccessCard } from "../components/NotificationAccessCard";
 import { SyncStatus } from "../components/SyncStatus";
 import { TrackingReliabilityCard } from "../components/TrackingReliabilityCard";
+import { Notice, PrimaryButton, Row, Wordmark } from "../components/ui";
+import { useWorkday } from "../components/useWorkday";
+import { dateOf, hoursAndMinutes, timeOf } from "../components/workday";
 import type { RootStackParamList } from "../navigation";
 import { useAppStore } from "../state/store";
-import { serverClockOffsetMs, serverNow } from "../api/clock";
+import { serverNow } from "../api/clock";
 import { syncPendingCheckout } from "../tracking/attendanceSync";
 import { ensureLocationServicesOn, getCheckPoint, getTrackingPermissions, requestTrackingPermissions } from "../tracking/permissions";
 import { getAttendanceState } from "../tracking/policy";
-import { requestBatteryReliability } from "../tracking/nativeReliability";
 import { Queue } from "../tracking/queue";
 import { requestNotificationPermission } from "../notifications/service";
+import { makeStyles, useTheme } from "../theme";
 import { fonts } from "../theme/typography";
 import {
   activateTrackingAfterCheckIn,
@@ -42,20 +35,10 @@ import {
   stopTrackingForPendingCheckout,
 } from "../tracking/service";
 
-const formatDuration = (seconds: number) => {
-  const safe = Math.max(0, Math.floor(seconds));
-  const hours = Math.floor(safe / 3_600);
-  const minutes = Math.floor((safe % 3_600) / 60);
-  const remainder = safe % 60;
-  return [hours, minutes, remainder].map((value) => String(value).padStart(2, "0")).join(":");
-};
+const GOOD_NEWS_MS = 8_000;
 
-const timeLabel = (value: string | null) => value
-  ? new Date(value).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })
-  : "";
-
-const greetingLabel = () => {
-  const hour = new Date().getHours();
+const greetingLabel = (now: number) => {
+  const hour = new Date(now).getHours();
   if (hour < 12) return "Good morning";
   if (hour < 18) return "Good afternoon";
   return "Good evening";
@@ -93,7 +76,11 @@ export function HomeScreen() {
   const [actionBusy, setActionBusy] = useState(false);
   const [locationRefreshing, setLocationRefreshing] = useState(false);
   const [message, setMessage] = useState("");
-  const [clock, setClock] = useState(Date.now());
+  const [failed, setFailed] = useState(false);
+  const [locationNote, setLocationNote] = useState("");
+  const { now, workedSeconds, sessions, worked, quarter } = useWorkday();
+  const c = useTheme();
+  const styles = useStyles();
   const locationRefreshActive = useRef(false);
   const attendanceActionActive = useRef(false);
   const wasPendingCheckout = useRef(state.pendingCheckout);
@@ -106,10 +93,17 @@ export function HomeScreen() {
 
   useEffect(() => {
     if (wasPendingCheckout.current && !state.pendingCheckout && !state.attendanceCheckedIn) {
-      setMessage("Checkout complete. Your visit session is closed.");
+      setMessage("You are checked out.");
     }
     wasPendingCheckout.current = state.pendingCheckout;
   }, [state.pendingCheckout, state.attendanceCheckedIn]);
+
+  // Good news is read once; what needs attention stays.
+  useEffect(() => {
+    if (!message || failed) return;
+    const timer = setTimeout(() => setMessage(""), GOOD_NEWS_MS);
+    return () => clearTimeout(timer);
+  }, [failed, message]);
 
   const refreshCurrentPlace = useCallback(async () => {
     if (!state.consented || locationRefreshActive.current) return;
@@ -152,22 +146,16 @@ export function HomeScreen() {
     return () => subscription.remove();
   }, [refreshCurrentPlace]);
 
-  useEffect(() => {
-    setClock(Date.now());
-    if (!state.attendanceCheckedIn) return;
-    const timer = setInterval(() => setClock(Date.now()), 1_000);
-    return () => clearInterval(timer);
-  }, [state.attendanceCheckedIn]);
-
-  const workedSeconds = useMemo(() => {
-    const generatedAt = state.workingSummaryGeneratedAt
-      ? new Date(state.workingSummaryGeneratedAt).getTime()
-      : clock;
-    const liveSeconds = state.attendanceCheckedIn
-      ? Math.max(0, Math.floor((clock + serverClockOffsetMs() - generatedAt) / 1_000))
-      : 0;
-    return state.todayWorkingSeconds + liveSeconds;
-  }, [clock, state.attendanceCheckedIn, state.todayWorkingSeconds, state.workingSummaryGeneratedAt]);
+  // Said before check-in, so nobody finds out only after tapping the button.
+  const lookAtLocation = useCallback(async () => {
+    const permissions = await getTrackingPermissions().catch(() => null);
+    setLocationNote(!permissions ? "" : !permissions.servicesEnabled ? "Location is off" : permissions.foreground ? "Location is on" : "Location is not allowed yet");
+  }, []);
+  useFocusEffect(useCallback(() => {
+    void lookAtLocation();
+    const subscription = AppState.addEventListener("change", (next) => { if (next === "active") void lookAtLocation(); });
+    return () => subscription.remove();
+  }, [lookAtLocation]));
 
   const attendanceAction = async () => {
     if (attendanceActionActive.current) return;
@@ -175,6 +163,7 @@ export function HomeScreen() {
     const checkingOut = state.attendanceCheckedIn;
     setActionBusy(true);
     setMessage("");
+    setFailed(false);
     try {
       if (!checkingOut && state.account?.id && Queue.getPendingCheckout(state.account.id)) {
         const result = await syncPendingCheckout();
@@ -247,16 +236,16 @@ export function HomeScreen() {
           workingSummaryGeneratedAt: new Date(serverNow()).toISOString(),
         });
         await stopTrackingForPendingCheckout();
-        setMessage("Checkout saved. Secure synchronization will continue automatically.");
+        setMessage("You are checked out. Sending it to the office…");
         void syncPendingCheckout().then(async (result) => {
           if (!result.synced) {
-            setMessage("You are checked out. The saved checkout will sync automatically when the connection is ready.");
+            setMessage("You are checked out. It is sent when the internet is back.");
             return;
           }
-          setMessage("Checkout complete. Your visit session is closed.");
+          setMessage("You are checked out.");
           await reconcileTracking();
         }).catch(() => {
-          setMessage("Checkout recovery will retry automatically. Your saved checkout remains on this device until confirmed.");
+          setMessage("You are checked out. It is saved on this phone and sent again by itself.");
         });
         return;
       }
@@ -339,6 +328,7 @@ export function HomeScreen() {
       // service reconciliation continues separately so UI responsiveness is
       // not tied to several follow-up API calls on a slow mobile network.
     } catch (error) {
+      setFailed(true);
       setMessage(workSessionError(userFacingError(error, "Attendance could not be updated. Please try again.", checkingOut ? undefined : "check-in")));
     } finally {
       attendanceActionActive.current = false;
@@ -368,245 +358,76 @@ export function HomeScreen() {
   };
 
   const checkedIn = state.attendanceCheckedIn;
-  const trackingActive = checkedIn && state.policyTracking;
   const accountName = state.account?.name ?? "team member";
   const firstName = accountName.trim().split(/\s+/)[0] || accountName;
-  const initials = accountName.trim().split(/\s+/).slice(0, 2).map((part) => part[0]?.toUpperCase()).join("") || "HF";
   const currentPlace = state.currentPlace
     || state.currentZone
     || state.account?.location
-    || (locationRefreshing ? "Updating work area…" : "Work area unavailable");
+    || (locationRefreshing ? "Finding your work area…" : "Work area not known yet");
   const displayTrackingError = state.trackingError
     ? workSessionError(userFacingError(new Error(state.trackingError), "Saved updates will sync automatically when the connection is ready."))
     : null;
   const requiresAccessReview = Boolean(state.trackingError && /permission|location access|location services|Location \(GPS\)|Allow all the time|Precise location|stopped from the phone settings/i.test(state.trackingError));
+  const [hours, minutes] = hoursAndMinutes(workedSeconds).split(":");
+  const visits = sessions.length ? `${sessions.length} today` : "None yet";
   return (
     <SafeAreaView edges={["top", "left", "right"]} style={styles.safe}>
-      <View style={styles.shell}>
-        <ScrollView contentContainerStyle={styles.content} showsVerticalScrollIndicator={false}>
-          <ImageBackground
-            imageStyle={styles.heroImage}
-            resizeMode="cover"
-            source={require("../../assets/emerald-brass-shower-hero-v2.webp")}
-            style={styles.hero}
-          >
-            <View style={styles.heroShade} />
-            <View style={styles.header}>
-              <View style={styles.brandPlate}>
-                <Image accessibilityLabel="Harrington" resizeMode="contain" source={require("../../assets/harrington-wordmark.png")} style={styles.wordmark} />
-                <Text style={styles.brandEyebrow}>FIELD</Text>
-              </View>
-              <View style={styles.headerActions}>
-                <Pressable accessibilityLabel="Open notifications" accessibilityRole="button" onPress={() => navigation.navigate("Notifications")} style={({ pressed }) => [styles.notificationButton, pressed && styles.pressed]}>
-                  <Feather color="#D8B26A" name="bell" size={19} />
-                </Pressable>
-                <Pressable
-                  accessibilityLabel="Open My profile"
-                  accessibilityRole="button"
-                  onPress={() => navigation.navigate("Profile")}
-                  style={({ pressed }) => [styles.profileLink, pressed && styles.pressed]}
-                >
-                  <View style={styles.profileButton}>
-                    <Text style={styles.profileInitials}>{initials}</Text>
-                    {state.account?.photoKey ? <AuthenticatedImage accessibilityLabel={`${accountName} profile photo`} cacheKey={state.account.photoKey} path={`/api/photos?key=${encodeURIComponent(state.account.photoKey)}`} style={styles.profilePhoto} /> : null}
-                  </View>
-                  <Text style={styles.profileLabel}>My profile</Text>
-                </Pressable>
-              </View>
-            </View>
-
-            <View style={styles.heroCopy}>
-              <Text style={styles.greeting}>{greetingLabel()}, {firstName}</Text>
-              <View style={styles.goldRule} />
-              <View style={styles.sessionStatus}>
-                <View style={[styles.sessionDot, checkedIn && styles.sessionDotActive]} />
-                <Text style={[styles.sessionStatusText, checkedIn && styles.sessionStatusTextActive]}>
-                  {checkedIn ? "WORK SESSION ACTIVE" : state.attendanceRecoveryRequired ? "CHECKED IN ON ANOTHER PHONE" : "READY TO CHECK IN"}
-                </Text>
-              </View>
-
-              <Text style={styles.workingLabel}>Today&apos;s working time</Text>
-              <Text accessibilityLabel={`${formatDuration(workedSeconds)} worked today`} style={styles.workingValue}>{formatDuration(workedSeconds)}</Text>
-              <View style={styles.activeSince}>
-                <Feather color="#D8B26A" name="clock" size={15} />
-                <Text style={styles.activeSinceText}>
-                  {checkedIn && state.checkedInAt
-                    ? `Active since ${timeLabel(state.checkedInAt)}`
-                    : workedSeconds > 0
-                      ? "Completed working time today"
-                      : "No active working time today"}
-                </Text>
-              </View>
-
-              <View style={styles.areaCard}>
-                <View style={styles.areaCopy}>
-                  <Text style={styles.areaLabel}>CURRENT WORK AREA</Text>
-                  <Text numberOfLines={2} style={styles.areaName}>{currentPlace}</Text>
-                  <View style={styles.areaRule}><View style={styles.areaRuleGlow} /></View>
-                </View>
-                <View style={styles.areaPin}>
-                  <Feather color="#F4F1E9" name="briefcase" size={20} />
-                </View>
-              </View>
-            </View>
-
-            {/* The attendance button sits above every notice so a banner that
-                appears or disappears can never move it under the finger. */}
-            <Pressable
-              accessibilityRole="button"
-              disabled={actionBusy}
-              onPress={() => void attendanceAction()}
-              style={({ pressed }) => [styles.attendanceButton, pressed && styles.attendanceButtonPressed, actionBusy && styles.attendanceButtonDisabled]}
-            >
-              <View style={styles.attendanceIcon}>
-                {actionBusy
-                  ? <ActivityIndicator color="#073025" size="small" />
-                  : <Feather color="#073025" name={checkedIn ? "log-out" : state.attendanceRecoveryRequired ? "refresh-cw" : "log-in"} size={23} />}
-              </View>
-              <Text style={styles.attendanceText}>{checkedIn ? "Check out" : state.attendanceRecoveryRequired ? "Check in here" : "Check in"}</Text>
-            </Pressable>
-
-            {displayTrackingError ? (
-              <View style={requiresAccessReview ? styles.noticeError : styles.noticeOffline}>
-                <View style={styles.noticeIcon}>
-                  <Feather color={requiresAccessReview ? "#F2C9C4" : "#D8B26A"} name={requiresAccessReview ? "alert-triangle" : "wifi-off"} size={15} />
-                </View>
-                <View style={styles.noticeCopy}>
-                  <Text style={requiresAccessReview ? styles.noticeErrorTitle : styles.noticeOfflineTitle}>{requiresAccessReview ? "Work-session access needs attention" : "Working offline"}</Text>
-                  <Text style={requiresAccessReview ? styles.noticeErrorText : styles.noticeOfflineText}>{displayTrackingError}</Text>
-                </View>
-              </View>
-            ) : null}
-            {state.attendanceRecoveryRequired ? <View style={styles.notice}><Text style={styles.noticeText}>You are checked in on another phone. Check in here to continue on this phone — the other phone will be checked out automatically.</Text></View> : null}
-            {message && message !== displayTrackingError ? <View style={styles.notice}><Text style={styles.noticeText}>{message}</Text></View> : null}
-            <NotificationAccessCard />
-            <SyncStatus compact />
-            <AppUpdateCard />
-            <TrackingReliabilityCard visible={checkedIn} />
-
-            {requiresAccessReview ? (
-              <Pressable accessibilityRole="button" onPress={() => void fixLocationAccess()} style={styles.accessButton}>
-                <Text style={styles.accessButtonText}>Fix location access</Text>
-                <Feather color="#D8B26A" name="external-link" size={16} />
-              </Pressable>
-            ) : null}
-
-
-            <Pressable
-              accessibilityHint="Opens today's field visit sessions"
-              accessibilityLabel="Open field visits"
-              accessibilityRole="button"
-              onPress={() => navigation.replace("Visits")}
-              style={({ pressed }) => [styles.visitCard, pressed && styles.visitCardPressed]}
-            >
-              <View style={styles.visitIcon}><Feather color="#D8B26A" name="calendar" size={23} /></View>
-              <View style={styles.visitCopy}>
-                <View style={styles.visitTitleRow}>
-                  <Text style={styles.visitTitle}>Field visit</Text>
-                  <View style={[styles.visitChip, trackingActive && styles.visitChipActive]}>
-                    <Text style={[styles.visitChipText, trackingActive && styles.visitChipTextActive]}>{trackingActive ? "ACTIVE" : "INACTIVE"}</Text>
-                  </View>
-                </View>
-                <Text style={styles.visitBody}>
-                  {trackingActive
-                    ? "Your field-visit session is active and closes automatically at checkout."
-                    : state.pendingCheckout
-                      ? "Your visit session is closed. The saved checkout will sync automatically."
-                      : state.attendanceRecoveryRequired
-                        ? "You are checked in on another phone. Tap Check in here to move it to this phone."
-                      : checkedIn
-                        ? "Your visit session needs attention. Review the notice above."
-                        : "Your field-visit session starts at check-in and closes at checkout."}
-                </Text>
-              </View>
-              <Feather color="#F4F1E9" name="chevron-right" size={24} />
-            </Pressable>
-
-            <Pressable accessibilityRole="button" onPress={() => navigation.navigate("Discover")} style={({ pressed }) => [styles.discoverCard, pressed && styles.pressed]}>
-              <Image resizeMode="cover" source={require("../../assets/prestige-faucet-discover.webp")} style={styles.discoverImage} />
-              <View style={styles.discoverCopy}>
-                <Text style={styles.discoverTitle}>Discover Harrington</Text>
-                <Text style={styles.discoverBody}>Explore our bathroom collections and experience centres.</Text>
-              </View>
-              <Feather color="#D8B26A" name="chevron-right" size={23} />
-            </Pressable>
-          </ImageBackground>
-        </ScrollView>
-        <FieldBottomNav current="Home" />
+      <View style={styles.header}>
+        <Wordmark />
+        <View style={styles.headerActions}>
+          <Pressable accessibilityLabel="Open notifications" accessibilityRole="button" hitSlop={10} onPress={() => navigation.navigate("Notifications")} style={({ pressed }) => pressed && styles.pressed}><Feather color={c.text} name="bell" size={22} /></Pressable>
+          <Pressable accessibilityLabel="Open My profile" accessibilityRole="button" hitSlop={6} onPress={() => navigation.navigate("Profile")} style={({ pressed }) => pressed && styles.pressed}><Avatar name={accountName} photoKey={state.account?.photoKey} size={36} /></Pressable>
+        </View>
       </View>
+      <ScrollView contentContainerStyle={styles.content} showsVerticalScrollIndicator={false}>
+        <Text style={styles.greeting}>{greetingLabel(now)}, {firstName}</Text>
+        <Text style={styles.date}>{dateOf(now)}</Text>
+
+        <View style={styles.dial}>
+          <Dial hours label={`${Number(hours)} hours ${Number(minutes)} minutes worked today`} now={quarter} size={276} worked={worked}>
+            <Text allowFontScaling={false} style={styles.worked}>{hours}:{minutes}</Text>
+            <Text allowFontScaling={false} style={styles.workedLabel}>hours today</Text>
+          </Dial>
+        </View>
+
+        {/* The attendance button sits above every notice so a banner that
+            appears or disappears can never move it under the finger. */}
+        <PrimaryButton label={checkedIn ? "Check out" : state.attendanceRecoveryRequired ? "Check in here" : "Check in"} loading={actionBusy} onPress={() => void attendanceAction()} tone={checkedIn ? "secondary" : "primary"} />
+
+        <View style={styles.notices}>
+          {displayTrackingError ? (
+            <Notice actions={requiresAccessReview ? [{ label: "Fix location access", onPress: () => void fixLocationAccess() }] : undefined} icon={requiresAccessReview ? "alert-triangle" : "wifi-off"} title={requiresAccessReview ? "Location needs your attention" : "Working offline"} tone={requiresAccessReview ? "error" : "info"}>{displayTrackingError}</Notice>
+          ) : null}
+          {state.attendanceRecoveryRequired ? <Notice icon="smartphone">You are checked in on another phone. Check in here to continue on this phone. The other phone is checked out automatically.</Notice> : null}
+          {message && message !== displayTrackingError ? <Notice tone={failed ? "error" : "success"}>{message}</Notice> : null}
+          <NotificationAccessCard />
+          <SyncStatus />
+          <AppUpdateCard />
+          <TrackingReliabilityCard visible={checkedIn} />
+        </View>
+
+        <Row
+          detail={checkedIn && state.checkedInAt ? `Checked in since ${timeOf(state.checkedInAt)}` : state.pendingCheckout ? "Checked out. It is sent when the internet is back." : locationNote}
+          icon="map-pin"
+          title={currentPlace}
+        />
+        <Row accessibilityHint="Opens today's work sessions" accessibilityLabel="Open field visits" icon="calendar" last onPress={() => navigation.replace("Visits")} title="Visits" value={visits} />
+      </ScrollView>
+      <FieldBottomNav current="Home" />
     </SafeAreaView>
   );
 }
 
-const styles = StyleSheet.create({
-  safe: { backgroundColor: "#07120F", flex: 1 },
-  shell: { flex: 1 },
-  content: { backgroundColor: "#07120F", flexGrow: 1 },
-  hero: { minHeight: 810, overflow: "hidden", paddingBottom: 16 },
-  heroImage: { opacity: 0.97 },
-  heroShade: { backgroundColor: "rgba(0,17,13,0.34)", bottom: 0, left: 0, position: "absolute", right: 0, top: 0 },
-  header: { alignItems: "flex-start", flexDirection: "row", justifyContent: "space-between" },
-  headerActions: { alignItems: "center", flexDirection: "row", gap: 8, marginRight: 14, marginTop: 18 },
-  notificationButton: { alignItems: "center", backgroundColor: "rgba(7,28,22,0.78)", borderColor: "rgba(216,178,106,0.28)", borderRadius: 18, borderWidth: 1, height: 38, justifyContent: "center", width: 38 },
-  brandPlate: { paddingLeft: 24, paddingTop: 24 },
-  wordmark: { height: 34, tintColor: "#F4F1E9", width: 194 },
-  brandEyebrow: { color: "#D8B26A", fontFamily: fonts.bold, fontSize: 10, letterSpacing: 2.7, marginLeft: 2, marginTop: 4 },
-  profileLink: { alignItems: "center", flexDirection: "row", gap: 8 },
-  profileButton: { alignItems: "center", backgroundColor: "#0E5B43", borderColor: "#D8B26A", borderRadius: 24, borderWidth: 1.5, height: 48, justifyContent: "center", overflow: "hidden", width: 48 },
-  profileLabel: { color: "#F4F1E9", fontFamily: fonts.semibold, fontSize: 12 },
-  profileInitials: { color: "#F4F1E9", fontFamily: fonts.semibold, fontSize: 15 },
-  profilePhoto: { bottom: 0, height: "100%", left: 0, position: "absolute", right: 0, top: 0, width: "100%" },
-  pressed: { opacity: 0.68 },
-  heroCopy: { paddingHorizontal: 28, paddingTop: 38 },
-  greeting: { color: "#F4F1E9", fontFamily: fonts.semibold, fontSize: 27, lineHeight: 34, maxWidth: 310 },
-  goldRule: { backgroundColor: "#D8B26A", height: 2, marginTop: 14, width: 34 },
-  sessionStatus: { alignItems: "center", flexDirection: "row", gap: 9, marginTop: 18 },
-  sessionDot: { backgroundColor: "#71807A", borderRadius: 5, height: 8, width: 8 },
-  sessionDotActive: { backgroundColor: "#53A97C" },
-  sessionStatusText: { color: "#91A09A", fontFamily: fonts.bold, fontSize: 10, letterSpacing: 1.35 },
-  sessionStatusTextActive: { color: "#78BE98" },
-  workingLabel: { color: "#AEB9B4", fontFamily: fonts.medium, fontSize: 13, marginTop: 20 },
-  workingValue: { color: "#F4F1E9", fontFamily: fonts.medium, fontSize: 50, fontVariant: ["tabular-nums"], letterSpacing: -1.7, marginTop: 4 },
-  activeSince: { alignItems: "center", flexDirection: "row", gap: 9, marginTop: 6 },
-  activeSinceText: { color: "#C0C9C5", fontFamily: fonts.regular, fontSize: 12 },
-  areaCard: { alignItems: "center", backgroundColor: "rgba(5,45,34,0.78)", borderColor: "rgba(220,189,128,0.22)", borderRadius: 18, borderWidth: 1, flexDirection: "row", gap: 13, marginTop: 18, minHeight: 92, padding: 15 },
-  areaCopy: { flex: 1 },
-  areaLabel: { color: "#D8B26A", fontFamily: fonts.bold, fontSize: 10, letterSpacing: 1.45 },
-  areaName: { color: "#F4F1E9", fontFamily: fonts.semibold, fontSize: 20, marginTop: 7 },
-  areaRule: { backgroundColor: "rgba(244,241,233,0.22)", height: 1, marginTop: 15, overflow: "visible", width: "100%" },
-  areaRuleGlow: { backgroundColor: "#D8B26A", borderRadius: 4, height: 3, position: "absolute", right: "19%", shadowColor: "#FFD581", shadowOpacity: 0.9, shadowRadius: 6, top: -1, width: 8 },
-  areaPin: { alignItems: "center", backgroundColor: "rgba(255,255,255,0.06)", borderColor: "rgba(255,255,255,0.11)", borderRadius: 23, borderWidth: 1, height: 46, justifyContent: "center", width: 46 },
-  attendanceButton: { alignItems: "center", backgroundColor: "#D8B26A", borderColor: "rgba(255,235,190,0.64)", borderRadius: 18, borderWidth: 1, flexDirection: "row", marginHorizontal: 24, marginTop: 14, minHeight: 58, padding: 7, shadowColor: "#D8B26A", shadowOffset: { height: 0, width: 0 }, shadowOpacity: 0.2, shadowRadius: 8, elevation: 3 },
-  attendanceButtonPressed: { backgroundColor: "#E5C17B", transform: [{ scale: 0.99 }] },
-  attendanceButtonDisabled: { opacity: 0.55 },
-  attendanceIcon: { alignItems: "center", backgroundColor: "rgba(255,255,255,0.12)", borderRadius: 23, height: 46, justifyContent: "center", width: 46 },
-  attendanceText: { color: "#073025", flex: 1, fontFamily: fonts.bold, fontSize: 14, textAlign: "center", transform: [{ translateX: -23 }] },
-  notice: { backgroundColor: "#103C2D", borderColor: "rgba(159,213,185,0.25)", borderRadius: 14, borderWidth: 1, marginHorizontal: 20, marginTop: 16, padding: 14 },
-  noticeText: { color: "#CDE4D8", fontFamily: fonts.medium, fontSize: 12, lineHeight: 19 },
-  noticeOffline: { alignItems: "flex-start", backgroundColor: "rgba(32,42,36,0.94)", borderColor: "rgba(216,178,106,0.24)", borderRadius: 14, borderWidth: 1, flexDirection: "row", gap: 11, marginHorizontal: 24, marginTop: 14, padding: 13 },
-  noticeOfflineTitle: { color: "#F4F1E9", fontFamily: fonts.semibold, fontSize: 12 },
-  noticeOfflineText: { color: "#AEB9B4", fontFamily: fonts.regular, fontSize: 11, lineHeight: 17, marginTop: 3 },
-  noticeError: { alignItems: "flex-start", backgroundColor: "#301A18", borderColor: "rgba(181,70,60,0.45)", borderRadius: 14, borderWidth: 1, flexDirection: "row", gap: 11, marginHorizontal: 24, marginTop: 14, padding: 13 },
-  noticeErrorTitle: { color: "#F7DEDA", fontFamily: fonts.semibold, fontSize: 12 },
-  noticeErrorText: { color: "#E7B9B3", fontFamily: fonts.regular, fontSize: 11, lineHeight: 17, marginTop: 3 },
-  noticeIcon: { alignItems: "center", height: 22, justifyContent: "center", width: 22 },
-  noticeCopy: { flex: 1 },
-  visitCard: { alignItems: "center", backgroundColor: "rgba(5,45,34,0.82)", borderColor: "rgba(216,178,106,0.18)", borderRadius: 18, borderWidth: 1, flexDirection: "row", gap: 13, marginHorizontal: 24, marginTop: 14, padding: 15 },
-  visitCardPressed: { backgroundColor: "rgba(8,57,43,0.92)", borderColor: "rgba(216,178,106,0.38)", transform: [{ scale: 0.99 }] },
-  visitIcon: { alignItems: "center", borderColor: "rgba(216,178,106,0.28)", borderRadius: 30, borderWidth: 1, height: 58, justifyContent: "center", width: 58 },
-  visitCopy: { flex: 1 },
-  visitTitleRow: { alignItems: "center", flexDirection: "row", gap: 9 },
-  visitTitle: { color: "#F4F1E9", fontFamily: fonts.semibold, fontSize: 17 },
-  visitChip: { backgroundColor: "#17231F", borderRadius: 999, paddingHorizontal: 9, paddingVertical: 5 },
-  visitChipActive: { backgroundColor: "#134B37" },
-  visitChipText: { color: "#7E8D87", fontFamily: fonts.bold, fontSize: 10, letterSpacing: 0.6 },
-  visitChipTextActive: { color: "#B9DDC9" },
-  visitBody: { color: "#A1ADA8", fontFamily: fonts.regular, fontSize: 12, lineHeight: 19, marginTop: 8 },
-  accessButton: { alignItems: "center", backgroundColor: "rgba(7,22,17,0.84)", borderColor: "rgba(216,178,106,0.35)", borderRadius: 13, borderWidth: 1, flexDirection: "row", justifyContent: "space-between", marginHorizontal: 24, marginTop: 14, padding: 14 },
-  accessButtonText: { color: "#D8B26A", fontFamily: fonts.bold, fontSize: 11 },
-  discoverCard: { alignItems: "center", backgroundColor: "rgba(5,45,34,0.84)", borderColor: "rgba(216,178,106,0.18)", borderRadius: 18, borderWidth: 1, flexDirection: "row", gap: 14, marginHorizontal: 24, marginTop: 12, overflow: "hidden", padding: 10 },
-  discoverImage: { borderRadius: 15, height: 82, width: 104 },
-  discoverCopy: { flex: 1 },
-  discoverTitle: { color: "#F4F1E9", fontFamily: fonts.semibold, fontSize: 17 },
-  discoverBody: { color: "#9BA7A2", fontFamily: fonts.regular, fontSize: 12, lineHeight: 19, marginTop: 5 },
-});
+const useStyles = makeStyles((c) => ({
+  safe: { backgroundColor: c.bg, flex: 1 },
+  header: { alignItems: "center", flexDirection: "row", height: 60, justifyContent: "space-between", paddingHorizontal: 20 },
+  headerActions: { alignItems: "center", flexDirection: "row", gap: 16 },
+  pressed: { opacity: 0.6 },
+  content: { flexGrow: 1, paddingBottom: 20, paddingHorizontal: 20 },
+  greeting: { color: c.text, fontFamily: fonts.semibold, fontSize: 24, letterSpacing: -0.3, marginTop: 4 },
+  date: { color: c.muted, fontFamily: fonts.regular, fontSize: 15, lineHeight: 22 },
+  dial: { paddingVertical: 23 },
+  worked: { color: c.text, fontFamily: fonts.semibold, fontSize: 43, fontVariant: ["tabular-nums"], letterSpacing: -0.9, lineHeight: 50 },
+  workedLabel: { color: c.muted, fontFamily: fonts.regular, fontSize: 13.5, lineHeight: 19 },
+  notices: { gap: 10, marginBottom: 4, marginTop: 10 },
+}));

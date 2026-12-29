@@ -2,359 +2,253 @@ import Feather from "@expo/vector-icons/Feather";
 import { useFocusEffect, useNavigation } from "@react-navigation/native";
 import type { NativeStackNavigationProp } from "@react-navigation/native-stack";
 import { useCallback, useEffect, useMemo, useState } from "react";
-import {
-  ActivityIndicator,
-  Image,
-  Modal,
-  Pressable,
-  RefreshControl,
-  ScrollView,
-  StyleSheet,
-  Text,
-  TextInput,
-  View,
-} from "react-native";
+import { ActivityIndicator, FlatList, Pressable, RefreshControl, ScrollView, Text, TextInput, View } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { apiJson, userFacingError } from "../api/client";
+import { Avatar } from "../chat/components/Avatar";
+import { ChatSheet } from "../chat/components/ChatSheet";
+import { openOutbox } from "../chat/outbox";
+import { useOnlineUsers } from "../chat/presence";
 import { acquireChatSocket, releaseChatSocket } from "../chat/realtime";
-import type { ChatConversation, ChatMessage, ChatPagination, ChatPerson } from "../chat/types";
-import { AuthenticatedImage } from "../components/AuthenticatedImage";
+import { ago } from "../chat/timeline";
+import { setUnread } from "../chat/unread";
+import type { ChatConversation, ChatPerson } from "../chat/types";
 import { FieldBottomNav } from "../components/FieldBottomNav";
+import { PrimaryButton, SectionTitle } from "../components/ui";
 import type { RootStackParamList } from "../navigation";
 import { useAppStore } from "../state/store";
-import { fonts } from "../theme/typography";
 import { readCache, writeCache } from "../storage/cache";
+import { makeStyles, useTheme } from "../theme";
+import { fonts } from "../theme/typography";
 
-type ConversationResponse = { conversations: ChatConversation[]; pagination: ChatPagination };
-type DirectoryResponse = { users: ChatPerson[] };
-type ProfileResponse = { profile: { permissions?: string[] } };
+type SavedInbox = { conversations: ChatConversation[]; directory: ChatPerson[]; permissions: string[] };
 
-const personInitials = (name: string) => name.trim().split(/\s+/).slice(0, 2).map((part) => part[0]?.toUpperCase()).join("") || "HF";
-const timeLabel = (value?: string | null) => value ? new Date(value).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : "";
+const NO_INBOX: SavedInbox = { conversations: [], directory: [], permissions: [] };
+
+function preview(conversation: ChatConversation, accountId?: string): { icon: keyof typeof Feather.glyphMap | null; text: string } {
+  const last = conversation.lastMessage;
+  if (!last) return { icon: null, text: conversation.type === "GROUP" ? `${conversation.members?.length || 0} members` : "Say hello" };
+  const mine = last.senderId === accountId;
+  if (last.kind === "CALL") return last.call?.status === "MISSED" ? { icon: "phone-missed", text: mine ? "No answer" : "Missed call" } : { icon: "phone", text: "Audio call" };
+  const own = mine ? "You: " : "";
+  return last.text ? { icon: null, text: `${own}${last.text}` } : { icon: null, text: `${own}Photo or voice message` };
+}
 
 export function ChatScreen() {
+  const c = useTheme();
+  const styles = useStyles();
   const navigation = useNavigation<NativeStackNavigationProp<RootStackParamList>>();
-  const account = useAppStore((state) => state.account);
-  const [conversations, setConversations] = useState<ChatConversation[]>([]);
-  const [directory, setDirectory] = useState<ChatPerson[]>([]);
-  const [onlineUserIds, setOnlineUserIds] = useState<Set<string>>(new Set());
-  const [permissions, setPermissions] = useState<string[]>([]);
+  const accountId = useAppStore((state) => state.account?.id);
+  const cacheKey = `chat:inbox:${accountId}`;
+  // What was here last time shows at once; the server's answer replaces it.
+  const [inbox, setInbox] = useState<SavedInbox>(() => ({ ...NO_INBOX, ...readCache<SavedInbox>(cacheKey) }));
+  const { conversations, directory, permissions } = inbox;
+  const [loaded, setLoaded] = useState(conversations.length > 0);
+  const onlineUserIds = useOnlineUsers((state) => state.ids);
   const [query, setQuery] = useState("");
-  const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
-  const [connected, setConnected] = useState(false);
   const [error, setError] = useState("");
   const [groupVisible, setGroupVisible] = useState(false);
   const [groupName, setGroupName] = useState("");
   const [groupMemberIds, setGroupMemberIds] = useState<string[]>([]);
   const [groupBusy, setGroupBusy] = useState(false);
 
-  const load = useCallback(async (silent = false) => {
-    if (!silent) setLoading(true);
-    setError("");
-    try {
-      const [conversationResult, directoryResult, profileResult] = await Promise.all([
-        apiJson<ConversationResponse>("/api/chat?page=1&limit=100"),
-        apiJson<DirectoryResponse>("/api/chat?mode=directory"),
-        apiJson<ProfileResponse>("/api/profile"),
-      ]);
-      setConversations(conversationResult.conversations || []);
-      setDirectory(directoryResult.users || []);
-      setPermissions(profileResult.profile.permissions || []);
-      writeCache("chat:inbox", { conversations: conversationResult.conversations || [], directory: directoryResult.users || [], permissions: profileResult.profile.permissions || [] });
-    } catch (reason) {
-      const cached = readCache<{ conversations: ChatConversation[]; directory: ChatPerson[]; permissions: string[] }>("chat:inbox");
-      if (cached) {
-        setConversations(cached.conversations || []);
-        setDirectory(cached.directory || []);
-        setPermissions(cached.permissions || []);
-        setError("Showing saved conversations. New updates will sync automatically.");
-      } else setError(userFacingError(reason, "Chats could not be loaded. Pull down to try again."));
-    } finally {
-      setLoading(false);
-      setRefreshing(false);
-    }
+  const loadConversations = useCallback(async () => {
+    const result = await apiJson<{ conversations: ChatConversation[] }>("/api/chat?page=1&limit=100");
+    setInbox((current) => ({ ...current, conversations: result.conversations || [] }));
+    setUnread(result.conversations || []);
   }, []);
 
-  useFocusEffect(useCallback(() => {
-    void load();
-    return undefined;
-  }, [load]));
+  const load = useCallback(async () => {
+    try {
+      await Promise.all([
+        loadConversations(),
+        apiJson<{ users: ChatPerson[] }>("/api/chat?mode=directory").then((result) => setInbox((current) => ({ ...current, directory: result.users || [] }))),
+        apiJson<{ profile: { permissions?: string[] } }>("/api/profile").then((result) => setInbox((current) => ({ ...current, permissions: result.profile.permissions || [] }))),
+      ]);
+      setError("");
+    } catch (reason) {
+      setError(userFacingError(reason, "Chats could not be loaded. Pull down to try again."));
+    } finally {
+      setLoaded(true);
+      setRefreshing(false);
+    }
+  }, [loadConversations]);
+
+  useFocusEffect(useCallback(() => { openOutbox(); void load(); }, [load]));
+  useEffect(() => { if (accountId && loaded) writeCache(cacheKey, inbox); }, [accountId, cacheKey, inbox, loaded]);
 
   useEffect(() => {
     let socket;
-    try {
-      socket = acquireChatSocket();
-    } catch (reason) {
-      setError(userFacingError(reason, "Live chat is reconnecting."));
-      return;
-    }
-    const onConnect = () => { setConnected(true); void load(true); };
-    const onDisconnect = () => setConnected(false);
-    const onMessage = (_message: ChatMessage) => void load(true);
-    const onConversation = () => void load(true);
-    const onSnapshot = (payload: { userIds?: string[] }) => setOnlineUserIds(new Set((payload.userIds || []).map(String)));
-    const onPresence = (payload: { userId?: string; online?: boolean }) => {
-      if (!payload.userId) return;
-      setOnlineUserIds((current) => {
-        const next = new Set(current);
-        if (payload.online) next.add(String(payload.userId)); else next.delete(String(payload.userId));
-        return next;
-      });
-    };
-    socket.on("connect", onConnect);
-    socket.on("disconnect", onDisconnect);
-    socket.on("message:new", onMessage);
-    socket.on("conversation:updated", onConversation);
-    socket.on("presence:snapshot", onSnapshot);
-    socket.on("presence:update", onPresence);
-    setConnected(socket.connected);
+    try { socket = acquireChatSocket(); } catch { return; }
+    const update = () => void loadConversations().catch(() => undefined);
+    socket.on("connect", update);
+    socket.on("connect", openOutbox);
+    socket.on("message:new", update);
+    socket.on("conversation:updated", update);
     return () => {
-      socket.off("connect", onConnect);
-      socket.off("disconnect", onDisconnect);
-      socket.off("message:new", onMessage);
-      socket.off("conversation:updated", onConversation);
-      socket.off("presence:snapshot", onSnapshot);
-      socket.off("presence:update", onPresence);
+      socket.off("connect", update);
+      socket.off("connect", openOutbox);
+      socket.off("message:new", update);
+      socket.off("conversation:updated", update);
       releaseChatSocket();
     };
-  }, [load]);
+  }, [loadConversations]);
 
-  const filteredConversations = useMemo(() => conversations.filter((conversation) => {
-    const name = conversation.name || conversation.members?.filter((member) => member.id !== account?.id).map((member) => member.name).join(", ") || "Direct chat";
-    return name.toLowerCase().includes(query.trim().toLowerCase());
-  }), [account?.id, conversations, query]);
+  const word = query.trim().toLowerCase();
+  const nameOf = useCallback((conversation: ChatConversation) => conversation.name || conversation.members?.filter((member) => member.id !== accountId).map((member) => member.name).join(", ") || "Direct chat", [accountId]);
+  const shown = useMemo(() => word ? conversations.filter((conversation) => nameOf(conversation).toLowerCase().includes(word)) : conversations, [conversations, nameOf, word]);
+  // Colleagues there is no chat with yet; those who are online come first.
+  const people = useMemo(() => {
+    const known = new Set(conversations.filter((conversation) => conversation.type === "DIRECT").flatMap((conversation) => conversation.members?.map((member) => member.id) ?? []));
+    return directory
+      .filter((person) => !known.has(person.id) && (!word || person.name.toLowerCase().includes(word)))
+      .sort((left, right) => Number(onlineUserIds.has(right.id)) - Number(onlineUserIds.has(left.id)));
+  }, [conversations, directory, onlineUserIds, word]);
 
   const openConversation = (conversation: ChatConversation) => navigation.navigate("ChatRoom", { conversation });
 
   const startDirect = async (person: ChatPerson) => {
-    setError("");
+    const known = conversations.find((conversation) => conversation.type === "DIRECT" && conversation.members?.some((member) => member.id === person.id));
+    if (known) { openConversation(known); return; }
     try {
-      const result = await apiJson<{ conversation: ChatConversation }>("/api/chat", {
-        method: "POST",
-        body: JSON.stringify({ action: "CREATE_DIRECT", targetUserId: person.id }),
-      });
-      const conversation = { ...result.conversation, members: [person], unread: 0 };
-      await load(true);
-      openConversation(conversation);
+      const result = await apiJson<{ conversation: ChatConversation }>("/api/chat", { method: "POST", body: JSON.stringify({ action: "CREATE_DIRECT", targetUserId: person.id }) });
+      openConversation({ ...result.conversation, members: [person], unread: 0 });
     } catch (reason) {
-      setError(reason instanceof Error ? reason.message : "Direct chat could not be opened.");
+      setError(userFacingError(reason, "This chat could not be opened."));
     }
   };
 
-  const toggleGroupMember = (personId: string) => setGroupMemberIds((current) => current.includes(personId)
-    ? current.filter((id) => id !== personId)
-    : [...current, personId]);
-
   const createGroup = async () => {
-    if (!groupName.trim() || groupMemberIds.length === 0) {
-      setError("Enter a group name and select at least one colleague.");
-      return;
-    }
     setGroupBusy(true);
-    setError("");
     try {
-      const result = await apiJson<{ conversation: ChatConversation }>("/api/chat", {
-        method: "POST",
-        body: JSON.stringify({ action: "CREATE_GROUP", name: groupName.trim(), memberIds: groupMemberIds }),
-      });
-      const members = directory.filter((person) => groupMemberIds.includes(person.id));
-      const conversation = { ...result.conversation, members, unread: 0 };
+      const result = await apiJson<{ conversation: ChatConversation }>("/api/chat", { method: "POST", body: JSON.stringify({ action: "CREATE_GROUP", name: groupName.trim(), memberIds: groupMemberIds }) });
       setGroupVisible(false);
       setGroupName("");
       setGroupMemberIds([]);
-      await load(true);
-      openConversation(conversation);
+      openConversation({ ...result.conversation, members: directory.filter((person) => groupMemberIds.includes(person.id)), unread: 0 });
     } catch (reason) {
-      setError(reason instanceof Error ? reason.message : "Group chat could not be created.");
+      setGroupVisible(false);
+      setError(userFacingError(reason, "The group could not be created."));
     } finally {
       setGroupBusy(false);
     }
   };
+  const groupReady = Boolean(groupName.trim()) && groupMemberIds.length > 0 && !groupBusy;
 
-  const canCreateGroup = permissions.includes("chat.group.create");
   return (
     <SafeAreaView edges={["top", "left", "right"]} style={styles.safe}>
-      <View style={styles.shell}>
-        <ScrollView
-          contentContainerStyle={styles.content}
-          keyboardShouldPersistTaps="handled"
-          refreshControl={<RefreshControl refreshing={refreshing} tintColor="#D8B26A" onRefresh={() => { setRefreshing(true); void load(true); }} />}
-          showsVerticalScrollIndicator={false}
-        >
-          <View style={styles.brandHeader}>
-            <Image resizeMode="contain" source={require("../../assets/harrington-wordmark.png")} style={styles.wordmark} />
-            <View style={styles.connectionChip}>
-              <View style={[styles.connectionDot, connected && styles.connectionDotLive]} />
-              <Text style={[styles.connectionText, connected && styles.connectionTextLive]}>{connected ? "LIVE" : "CONNECTING"}</Text>
-            </View>
-          </View>
-
-          <View style={styles.titleRow}>
-            <View>
-              <Text style={styles.kicker}>TEAM COMMUNICATION</Text>
-              <Text style={styles.title}>Chats</Text>
-              <Text style={styles.subtitle}>Personal and group conversations, live across Harrington.</Text>
-            </View>
-            {canCreateGroup ? (
-              <Pressable accessibilityLabel="Create group chat" onPress={() => setGroupVisible(true)} style={styles.createButton}>
-                <Feather color="#07120F" name="users" size={20} />
-              </Pressable>
-            ) : null}
-          </View>
-
-          <View style={styles.searchBox}>
-            <Feather color="#7E8D87" name="search" size={18} />
-            <TextInput
-              accessibilityLabel="Search conversations"
-              onChangeText={setQuery}
-              placeholder="Search conversations"
-              placeholderTextColor="#67756F"
-              style={styles.searchInput}
-              value={query}
-            />
-          </View>
-
-          {error ? <View style={styles.error}><Text style={styles.errorText}>{error}</Text></View> : null}
-
-          <View style={styles.sectionHeader}>
-            <Text style={styles.sectionTitle}>Start a conversation</Text>
-            <Text style={styles.sectionMeta}>{directory.length} AVAILABLE</Text>
-          </View>
-          <ScrollView horizontal contentContainerStyle={styles.peopleRow} showsHorizontalScrollIndicator={false} style={styles.peopleScroller}>
-            {directory.slice(0, 16).map((person) => {
-              return (
-                <Pressable key={person.id} onPress={() => void startDirect(person)} style={({ pressed }) => [styles.person, pressed && styles.pressed]}>
-                  <View style={styles.personAvatar}>
-                    <Text style={styles.personInitials}>{personInitials(person.name)}</Text>
-                    {person.photoKey ? <AuthenticatedImage cacheKey={person.photoKey} path={`/api/photos?key=${encodeURIComponent(person.photoKey)}`} style={styles.avatarImage} /> : null}
-                    <View style={[styles.presenceDot, onlineUserIds.has(person.id) && styles.presenceDotLive]} />
-                  </View>
-                  <Text numberOfLines={1} style={styles.personName}>{person.name.split(/\s+/)[0]}</Text>
-                </Pressable>
-              );
-            })}
-          </ScrollView>
-
-          <View style={styles.sectionHeader}>
-            <Text style={styles.sectionTitle}>Recent conversations</Text>
-            <Text style={styles.sectionMeta}>{filteredConversations.length}</Text>
-          </View>
-
-          {loading ? <ActivityIndicator color="#D8B26A" style={styles.loader} /> : filteredConversations.length ? filteredConversations.map((conversation) => {
-            const peer = conversation.type === "DIRECT" ? conversation.members?.find((member) => member.id !== account?.id) : null;
-            const name = conversation.name || peer?.name || "Direct conversation";
-            return (
-              <Pressable key={conversation.id} onPress={() => openConversation(conversation)} style={({ pressed }) => [styles.conversationRow, pressed && styles.pressed]}>
-                <View style={styles.conversationAvatar}>
-                  {conversation.type === "GROUP" ? <Feather color="#D8B26A" name="users" size={21} /> : <Text style={styles.conversationInitials}>{personInitials(name)}</Text>}
-                  {peer?.photoKey ? <AuthenticatedImage cacheKey={peer.photoKey} path={`/api/photos?key=${encodeURIComponent(peer.photoKey)}`} style={styles.avatarImage} /> : null}
-                  {peer ? <View style={[styles.presenceDot, onlineUserIds.has(peer.id) && styles.presenceDotLive]} /> : null}
-                </View>
-                <View style={styles.conversationCopy}>
-                  <View style={styles.conversationTopline}>
-                    <Text numberOfLines={1} style={styles.conversationName}>{name}</Text>
-                    <Text style={styles.conversationTime}>{timeLabel(conversation.lastMessage?.createdAt || conversation.lastMessageAt)}</Text>
-                  </View>
-                  <View style={styles.conversationTopline}>
-                    <Text numberOfLines={1} style={styles.conversationPreview}>{conversation.lastMessage?.text || (conversation.type === "GROUP" ? `${conversation.members?.length || 0} members` : "Start the conversation")}</Text>
-                    {conversation.unread > 0 ? <View style={styles.unread}><Text style={styles.unreadText}>{Math.min(99, conversation.unread)}</Text></View> : null}
-                  </View>
-                </View>
-              </Pressable>
-            );
-          }) : <View style={styles.empty}><Feather color="#D8B26A" name="message-circle" size={26} /><Text style={styles.emptyTitle}>No conversations yet</Text><Text style={styles.emptyBody}>Choose a colleague above to begin a personal chat.</Text></View>}
-        </ScrollView>
-        <FieldBottomNav current="Chat" />
+      <View style={styles.header}>
+        <Text accessibilityRole="header" style={styles.title}>Chats</Text>
+        {permissions.includes("chat.group.create") ? <Pressable accessibilityLabel="New group" accessibilityRole="button" hitSlop={8} onPress={() => setGroupVisible(true)} style={({ pressed }) => [styles.headerButton, pressed && styles.pressed]}><Feather color={c.text} name="edit" size={22} /></Pressable> : null}
+      </View>
+      <View style={styles.search}>
+        <Feather color={c.muted} name="search" size={18} />
+        <TextInput accessibilityLabel="Search people and chats" onChangeText={setQuery} placeholder="Search" placeholderTextColor={c.muted} style={styles.searchInput} value={query} />
+        {query ? <Pressable accessibilityLabel="Clear search" accessibilityRole="button" hitSlop={10} onPress={() => setQuery("")}><Feather color={c.muted} name="x" size={18} /></Pressable> : null}
       </View>
 
-      <Modal animationType="slide" onRequestClose={() => setGroupVisible(false)} transparent visible={groupVisible}>
-        <View style={styles.modalBackdrop}>
-          <SafeAreaView style={styles.modalSheet}>
-            <View style={styles.modalHead}>
-              <View><Text style={styles.modalKicker}>NEW CONVERSATION</Text><Text style={styles.modalTitle}>Create group</Text></View>
-              <Pressable accessibilityLabel="Close create group" onPress={() => setGroupVisible(false)} style={styles.closeButton}><Feather color="#F4F1E9" name="x" size={22} /></Pressable>
-            </View>
-            <TextInput maxLength={120} onChangeText={setGroupName} placeholder="Group name" placeholderTextColor="#68756F" style={styles.groupInput} value={groupName} />
-            <Text style={styles.memberLabel}>SELECT MEMBERS · {groupMemberIds.length}</Text>
-            <ScrollView contentContainerStyle={styles.memberList}>
-              {directory.map((person) => {
-                const selected = groupMemberIds.includes(person.id);
-                return <Pressable key={person.id} onPress={() => toggleGroupMember(person.id)} style={[styles.memberRow, selected && styles.memberRowSelected]}><View style={styles.memberAvatar}><Text style={styles.memberInitials}>{personInitials(person.name)}</Text></View><View style={styles.memberCopy}><Text style={styles.memberName}>{person.name}</Text><Text style={styles.memberRole}>{person.designation || person.role}</Text></View><Feather color={selected ? "#D8B26A" : "#53625C"} name={selected ? "check-circle" : "circle"} size={21} /></Pressable>;
-              })}
-            </ScrollView>
-            <Pressable disabled={groupBusy} onPress={() => void createGroup()} style={[styles.groupSubmit, groupBusy && styles.disabled]}>{groupBusy ? <ActivityIndicator color="#07120F" /> : <><Text style={styles.groupSubmitText}>Create group chat</Text><Feather color="#07120F" name="arrow-right" size={20} /></>}</Pressable>
-          </SafeAreaView>
-        </View>
-      </Modal>
+      <FlatList
+        contentContainerStyle={styles.list}
+        data={shown}
+        keyboardShouldPersistTaps="handled"
+        keyExtractor={(conversation) => conversation.id}
+        ListEmptyComponent={!loaded ? <ActivityIndicator color={c.ink} style={styles.loader} />
+          : people.length ? null : <View style={styles.empty}><Text style={styles.emptyTitle}>{word ? "No one found" : "No chats yet"}</Text>{word ? <Text style={styles.emptyBody}>Try another name.</Text> : null}</View>}
+        ListFooterComponent={people.length ? (
+          <>
+            <SectionTitle>{word ? "Start a chat" : "Colleagues"}</SectionTitle>
+            {people.map((person) => (
+              <Pressable accessibilityLabel={`Message ${person.name}`} accessibilityRole="button" key={person.id} onPress={() => void startDirect(person)} style={({ pressed }) => [styles.row, pressed && styles.pressed]}>
+                <Avatar name={person.name} online={onlineUserIds.has(person.id)} photoKey={person.photoKey} size={52} />
+                <View style={styles.copy}>
+                  <Text numberOfLines={1} style={styles.name}>{person.name}</Text>
+                  {person.designation ? <Text numberOfLines={1} style={styles.preview}>{person.designation}</Text> : null}
+                </View>
+              </Pressable>
+            ))}
+          </>
+        ) : null}
+        ListHeaderComponent={error ? <Text style={styles.error}>{error}</Text> : null}
+        refreshControl={<RefreshControl onRefresh={() => { setRefreshing(true); void load(); }} colors={[c.ink]} progressBackgroundColor={c.raised} refreshing={refreshing} />}
+        renderItem={({ item }) => {
+          const name = nameOf(item);
+          const peer = item.type === "DIRECT" ? item.members?.find((member) => member.id !== accountId) : null;
+          const last = preview(item, accountId);
+          const unread = item.unread > 0;
+          const when = ago(item.lastMessage?.createdAt || item.lastMessageAt);
+          return (
+            <Pressable accessibilityLabel={`${name}. ${last.text}${unread ? `. ${item.unread} unread` : ""}`} accessibilityRole="button" onPress={() => openConversation(item)} style={({ pressed }) => [styles.row, pressed && styles.pressed]}>
+              <Avatar group={item.type === "GROUP"} name={name} online={Boolean(peer && onlineUserIds.has(peer.id))} photoKey={peer?.photoKey} size={52} />
+              <View style={styles.copy}>
+                <Text numberOfLines={1} style={[styles.name, unread && styles.nameUnread]}>{name}</Text>
+                <View style={styles.previewBox}>
+                  {last.icon ? <Feather color={unread ? c.text : c.muted} name={last.icon} size={13} /> : null}
+                  <Text numberOfLines={1} style={[styles.preview, unread && styles.previewUnread]}>{last.text}</Text>
+                </View>
+              </View>
+              <View style={styles.side}>
+                <Text style={styles.when}>{when}</Text>
+                {unread ? <View style={styles.unread}><Text allowFontScaling={false} style={styles.unreadText}>{Math.min(99, item.unread)}</Text></View> : <View style={styles.read} />}
+              </View>
+            </Pressable>
+          );
+        }}
+        showsVerticalScrollIndicator={false}
+      />
+      <FieldBottomNav current="Chat" />
+
+      <ChatSheet onClose={() => setGroupVisible(false)} title="New group" visible={groupVisible}>
+        <TextInput accessibilityLabel="Group name" maxLength={120} onChangeText={setGroupName} placeholder="Group name" placeholderTextColor={c.muted} style={styles.groupInput} value={groupName} />
+        <ScrollView keyboardShouldPersistTaps="handled" style={styles.members}>
+          {directory.map((person) => {
+            const chosen = groupMemberIds.includes(person.id);
+            return (
+              <Pressable accessibilityRole="checkbox" accessibilityState={{ checked: chosen }} key={person.id} onPress={() => setGroupMemberIds((current) => chosen ? current.filter((id) => id !== person.id) : [...current, person.id])} style={({ pressed }) => [styles.member, pressed && styles.pressed]}>
+                <Avatar name={person.name} photoKey={person.photoKey} size={42} />
+                <View style={styles.memberCopy}><Text numberOfLines={1} style={styles.memberName}>{person.name}</Text>{person.designation ? <Text numberOfLines={1} style={styles.preview}>{person.designation}</Text> : null}</View>
+                <View style={[styles.box, chosen && styles.boxChosen]}>{chosen ? <Feather color={c.onFill} name="check" size={15} /> : null}</View>
+              </Pressable>
+            );
+          })}
+        </ScrollView>
+        <PrimaryButton disabled={!groupReady} label={groupMemberIds.length ? `Create group (${groupMemberIds.length})` : "Create group"} loading={groupBusy} onPress={() => void createGroup()} />
+      </ChatSheet>
     </SafeAreaView>
   );
 }
 
-const styles = StyleSheet.create({
-  safe: { backgroundColor: "#07120F", flex: 1 },
-  shell: { flex: 1 },
-  content: { flexGrow: 1, padding: 18, paddingBottom: 30 },
-  brandHeader: { alignItems: "center", flexDirection: "row", justifyContent: "space-between", paddingTop: 6 },
-  wordmark: { height: 40, tintColor: "#F4F1E9", width: 204 },
-  connectionChip: { alignItems: "center", backgroundColor: "#131F1B", borderRadius: 999, flexDirection: "row", gap: 7, paddingHorizontal: 10, paddingVertical: 7 },
-  connectionDot: { backgroundColor: "#6A7671", borderRadius: 4, height: 7, width: 7 },
-  connectionDotLive: { backgroundColor: "#53A97C" },
-  connectionText: { color: "#82908A", fontFamily: fonts.bold, fontSize: 10, letterSpacing: 0.7 },
-  connectionTextLive: { color: "#9FD5B9" },
-  titleRow: { alignItems: "flex-end", flexDirection: "row", justifyContent: "space-between", marginTop: 28 },
-  kicker: { color: "#D8B26A", fontFamily: fonts.bold, fontSize: 10, letterSpacing: 1.6 },
-  title: { color: "#F4F1E9", fontFamily: fonts.semibold, fontSize: 30, marginTop: 6 },
-  subtitle: { color: "#9CA8A3", fontFamily: fonts.regular, fontSize: 12, lineHeight: 19, marginTop: 4, maxWidth: 285 },
-  createButton: { alignItems: "center", backgroundColor: "#D8B26A", borderRadius: 24, height: 48, justifyContent: "center", width: 48 },
-  searchBox: { alignItems: "center", backgroundColor: "#101D19", borderColor: "rgba(255,255,255,0.08)", borderRadius: 13, borderWidth: 1, flexDirection: "row", gap: 10, marginTop: 20, paddingHorizontal: 14 },
-  searchInput: { color: "#F4F1E9", flex: 1, fontFamily: fonts.medium, fontSize: 13, minHeight: 52 },
-  error: { backgroundColor: "#341C1A", borderColor: "rgba(181,70,60,0.45)", borderRadius: 14, borderWidth: 1, marginTop: 14, padding: 13 },
-  errorText: { color: "#F2C9C4", fontFamily: fonts.medium, fontSize: 11, lineHeight: 18 },
-  sectionHeader: { alignItems: "center", flexDirection: "row", justifyContent: "space-between", marginTop: 26 },
-  sectionTitle: { color: "#F4F1E9", fontFamily: fonts.semibold, fontSize: 17 },
-  sectionMeta: { color: "#7E8D87", fontFamily: fonts.bold, fontSize: 10, letterSpacing: 0.9 },
-  peopleScroller: { flexGrow: 0, height: 92 },
-  peopleRow: { gap: 15, paddingTop: 15, paddingRight: 20 },
-  person: { alignItems: "center", width: 62 },
-  personAvatar: { alignItems: "center", backgroundColor: "#144532", borderColor: "rgba(216,178,106,0.35)", borderRadius: 25, borderWidth: 1, height: 50, justifyContent: "center", width: 50 },
-  personInitials: { color: "#F4F1E9", fontFamily: fonts.bold, fontSize: 12 },
-  personName: { color: "#AEB8B3", fontFamily: fonts.medium, fontSize: 11, marginTop: 7, maxWidth: 62 },
-  avatarImage: { borderRadius: 999, bottom: 0, height: "100%", left: 0, position: "absolute", right: 0, top: 0, width: "100%" },
-  presenceDot: { backgroundColor: "#64716C", borderColor: "#07120F", borderRadius: 6, borderWidth: 2, bottom: -2, height: 12, position: "absolute", right: -1, width: 12 },
-  presenceDotLive: { backgroundColor: "#53A97C" },
-  conversationRow: { alignItems: "center", borderBottomColor: "rgba(255,255,255,0.09)", borderBottomWidth: 1, flexDirection: "row", gap: 13, minHeight: 78, paddingVertical: 13 },
-  conversationAvatar: { alignItems: "center", backgroundColor: "#102D24", borderRadius: 26, height: 52, justifyContent: "center", width: 52 },
-  conversationInitials: { color: "#D8B26A", fontFamily: fonts.bold, fontSize: 13 },
-  conversationCopy: { flex: 1, gap: 7 },
-  conversationTopline: { alignItems: "center", flexDirection: "row", justifyContent: "space-between" },
-  conversationName: { color: "#F4F1E9", flex: 1, fontFamily: fonts.semibold, fontSize: 13, marginRight: 10 },
-  conversationTime: { color: "#80908A", fontFamily: fonts.regular, fontSize: 10 },
-  conversationPreview: { color: "#919D98", flex: 1, fontFamily: fonts.regular, fontSize: 12, marginRight: 10 },
-  unread: { alignItems: "center", backgroundColor: "#D8B26A", borderRadius: 10, justifyContent: "center", minHeight: 20, minWidth: 20, paddingHorizontal: 5 },
-  unreadText: { color: "#07120F", fontFamily: fonts.bold, fontSize: 10 },
-  loader: { marginTop: 40 },
-  empty: { alignItems: "center", gap: 8, paddingVertical: 46 },
-  emptyTitle: { color: "#F4F1E9", fontFamily: fonts.semibold, fontSize: 19 },
-  emptyBody: { color: "#8B9892", fontFamily: fonts.regular, fontSize: 12, textAlign: "center" },
-  pressed: { opacity: 0.65 },
-  modalBackdrop: { backgroundColor: "rgba(0,0,0,0.72)", flex: 1, justifyContent: "flex-end" },
-  modalSheet: { backgroundColor: "#07120F", borderTopLeftRadius: 20, borderTopRightRadius: 20, maxHeight: "88%", padding: 18 },
-  modalHead: { alignItems: "center", flexDirection: "row", justifyContent: "space-between" },
-  modalKicker: { color: "#D8B26A", fontFamily: fonts.bold, fontSize: 10, letterSpacing: 1.4 },
-  modalTitle: { color: "#F4F1E9", fontFamily: fonts.semibold, fontSize: 24, marginTop: 4 },
-  closeButton: { alignItems: "center", backgroundColor: "#15221E", borderRadius: 20, height: 40, justifyContent: "center", width: 40 },
-  groupInput: { backgroundColor: "#101D19", borderColor: "rgba(216,178,106,0.25)", borderRadius: 15, borderWidth: 1, color: "#F4F1E9", fontFamily: fonts.medium, fontSize: 14, marginTop: 20, minHeight: 54, paddingHorizontal: 15 },
-  memberLabel: { color: "#8D9A94", fontFamily: fonts.bold, fontSize: 10, letterSpacing: 1.1, marginTop: 22 },
-  memberList: { paddingBottom: 18, paddingTop: 8 },
-  memberRow: { alignItems: "center", borderBottomColor: "rgba(255,255,255,0.08)", borderBottomWidth: 1, flexDirection: "row", gap: 12, paddingVertical: 12 },
-  memberRowSelected: { backgroundColor: "rgba(14,77,57,0.24)" },
-  memberAvatar: { alignItems: "center", backgroundColor: "#14372B", borderRadius: 20, height: 40, justifyContent: "center", width: 40 },
-  memberInitials: { color: "#D8B26A", fontFamily: fonts.bold, fontSize: 10 },
+const useStyles = makeStyles((c) => ({
+  safe: { backgroundColor: c.bg, flex: 1 },
+  header: { alignItems: "center", flexDirection: "row", height: 60, justifyContent: "space-between", paddingHorizontal: 20 },
+  title: { color: c.text, fontFamily: fonts.semibold, fontSize: 28, letterSpacing: -0.4 },
+  headerButton: { alignItems: "center", height: 44, justifyContent: "center", marginRight: -11, width: 44 },
+  search: { alignItems: "center", backgroundColor: c.surface, borderRadius: 14, flexDirection: "row", gap: 10, marginBottom: 6, marginHorizontal: 20, paddingHorizontal: 14 },
+  searchInput: { color: c.text, flex: 1, fontFamily: fonts.regular, fontSize: 15, minHeight: 44, paddingVertical: 0 },
+  list: { flexGrow: 1, paddingBottom: 16, paddingHorizontal: 20 },
+  error: { color: c.muted, fontFamily: fonts.regular, fontSize: 13.5, lineHeight: 20, paddingVertical: 8 },
+  row: { alignItems: "center", flexDirection: "row", gap: 14, minHeight: 72, paddingVertical: 10 },
+  copy: { flex: 1 },
+  name: { color: c.text, fontFamily: fonts.medium, fontSize: 16, lineHeight: 22 },
+  nameUnread: { fontFamily: fonts.bold },
+  previewBox: { alignItems: "center", flexDirection: "row", gap: 6 },
+  preview: { color: c.muted, flexShrink: 1, fontFamily: fonts.regular, fontSize: 14.5, lineHeight: 20 },
+  previewUnread: { color: c.text, fontFamily: fonts.medium },
+  side: { alignItems: "flex-end", gap: 5 },
+  when: { color: c.muted, fontFamily: fonts.regular, fontSize: 13, lineHeight: 18 },
+  unread: { alignItems: "center", backgroundColor: c.fill, borderRadius: 10, height: 20, justifyContent: "center", minWidth: 20, paddingHorizontal: 6 },
+  unreadText: { color: c.onFill, fontFamily: fonts.semibold, fontSize: 11.5 },
+  read: { height: 20 },
+  loader: { marginTop: 60 },
+  empty: { alignItems: "center", gap: 4, paddingTop: 70 },
+  emptyTitle: { color: c.text, fontFamily: fonts.semibold, fontSize: 17 },
+  emptyBody: { color: c.muted, fontFamily: fonts.regular, fontSize: 15 },
+  pressed: { opacity: 0.6 },
+  groupInput: { backgroundColor: c.surface, borderRadius: 14, color: c.text, fontFamily: fonts.regular, fontSize: 15.5, minHeight: 54, paddingHorizontal: 16 },
+  members: { flexGrow: 0, marginVertical: 8, maxHeight: 330 },
+  member: { alignItems: "center", flexDirection: "row", gap: 14, minHeight: 64 },
   memberCopy: { flex: 1 },
-  memberName: { color: "#F4F1E9", fontFamily: fonts.semibold, fontSize: 12 },
-  memberRole: { color: "#89968F", fontFamily: fonts.regular, fontSize: 11, marginTop: 3 },
-  groupSubmit: { alignItems: "center", backgroundColor: "#D8B26A", borderRadius: 16, flexDirection: "row", justifyContent: "space-between", minHeight: 58, paddingHorizontal: 18 },
-  groupSubmitText: { color: "#07120F", fontFamily: fonts.extraBold, fontSize: 13 },
-  disabled: { opacity: 0.55 },
-});
+  memberName: { color: c.text, fontFamily: fonts.medium, fontSize: 15.5, lineHeight: 22 },
+  box: { alignItems: "center", borderColor: c.tick, borderRadius: 12, borderWidth: 2, height: 24, justifyContent: "center", width: 24 },
+  boxChosen: { backgroundColor: c.fill, borderColor: c.fill },
+}));

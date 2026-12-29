@@ -27,6 +27,10 @@ const patchedStartCallHelper = `    // HARRINGTON_NEW_ARCH_CALLKEEP_START_V1: ke
     public void startCall(String uuid, String number, String callerName) {
         this.startCall(uuid, number, callerName, false, null);
     }`;
+const endsTheApp = `       // This line will kill the android process after ending all calls
+       android.os.Process.killProcess(android.os.Process.myPid());`;
+const patchedKeepsTheApp = `       // HARRINGTON_KEEP_TRACKING_V1: the library ended the whole process here. Closing
+       // the app after a call then stopped location tracking for hours.`;
 
 const packageJson = JSON.parse(await readFile(packagePath, "utf8"));
 if (packageJson.version !== supportedVersion) {
@@ -37,6 +41,7 @@ let source = await readFile(modulePath, "utf8");
 const patches = [
   ["HARRINGTON_NEW_ARCH_CALLKEEP_V1", displayIncomingCallExport, patchedDisplayIncomingCallHelper],
   ["HARRINGTON_NEW_ARCH_CALLKEEP_START_V1", startCallExport, patchedStartCallHelper],
+  ["HARRINGTON_KEEP_TRACKING_V1", endsTheApp, patchedKeepsTheApp],
 ];
 
 for (const [marker, original, replacement] of patches) {

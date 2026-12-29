@@ -54,29 +54,74 @@ test('GPS deadline releases recovery and safely consumes a late rejection', asyn
   assert.equal(await withDeadline(Promise.resolve('ok'), 100, 'deadline'), 'ok');
 });
 
-test('token rotation preserves calling socket subscribers', () => {
-  let token = 'first';
-  let created = 0;
-  let disconnected = 0;
-  const socket = { connected: false, auth: {}, on() {}, disconnect() { disconnected++; this.connected = false; }, connect() { this.connected = true; } };
-  const { acquireChatSocket, releaseChatSocket } = load('src/chat/realtime.ts', {
-    'socket.io-client': { io: () => { created++; return socket; } },
-    '../api/auth': { refresh: async () => true },
-    '../auth/session': { Session: { getAccess: () => token } },
+function callSocketHarness({ token = 'first', fresh = true, onRefresh = async () => true } = {}) {
+  const state = { token, fresh, created: 0, connects: 0, disconnects: 0, refreshes: 0, listeners: {}, timers: [], options: null };
+  const socket = {
+    connected: false,
+    active: false,
+    on(event, listener) { (state.listeners[event] ||= []).push(listener); },
+    disconnect() { state.disconnects++; this.connected = false; this.active = false; },
+    connect() { state.connects++; this.active = true; },
+  };
+  const realtime = load('src/chat/realtime.ts', {
+    'socket.io-client': { io: (_url, options) => { state.created++; state.options = options; return socket; } },
+    '../api/auth': { refresh: async () => { state.refreshes++; return onRefresh(state); } },
+    '../auth/session': { Session: { getAccess: () => state.token, isFresh: () => state.fresh, getRefresh: async () => 'refresh' } },
     '../config/env': { ENV: { BASE_URL: 'https://example.test', SOCKET_PATH: '/socket.io' } },
+    './presence': { watchPresence() {} },
+    './unread': { watchUnread() {} },
     '../state/store': { useAppStore: { getState: () => ({ account: { id: 'qa' } }) } },
-  });
+  }, { setTimeout: (run) => { state.timers.push(run); return state.timers.length; }, clearTimeout() {} });
+  const handshake = () => new Promise((resolve) => state.options.auth(resolve));
+  return { ...realtime, socket, state, handshake };
+}
+
+test('token rotation keeps the shared connection of a call in progress', async () => {
+  const { acquireChatSocket, releaseChatSocket, socket, state, handshake } = callSocketHarness();
   const calling = acquireChatSocket();
-  token = 'rotated';
+  assert.equal((await handshake()).token, 'first');
+  socket.connected = true;
+  state.token = 'rotated';
   const chat = acquireChatSocket();
   assert.equal(chat, calling);
-  assert.equal(created, 1);
-  assert.equal(socket.auth.token, 'rotated');
-  assert.equal(disconnected, 1);
+  assert.equal(state.created, 1);
+  assert.equal(state.disconnects, 0);
+  assert.equal((await handshake()).token, 'rotated');
   releaseChatSocket();
   assert.equal(socket.connected, true);
   releaseChatSocket();
-  assert.equal(disconnected, 2);
+  assert.equal(state.disconnects, 1);
+});
+
+test('calls connect after an ordinary app start, when no access token is in memory yet', async () => {
+  const { acquireChatSocket, state, handshake } = callSocketHarness({
+    token: null,
+    fresh: false,
+    onRefresh: async (current) => { current.token = 'from-refresh'; current.fresh = true; return true; },
+  });
+  acquireChatSocket();
+  assert.equal((await handshake()).token, 'from-refresh');
+  assert.equal(state.refreshes, 1);
+});
+
+test('a second screen does not open the same live connection twice', () => {
+  const { acquireChatSocket, state } = callSocketHarness();
+  acquireChatSocket();
+  acquireChatSocket();
+  assert.equal(state.connects, 1);
+});
+
+test('a refused live connection is tried again, also when the first refresh fails', async () => {
+  const { acquireChatSocket, socket, state } = callSocketHarness({ onRefresh: async () => false });
+  acquireChatSocket();
+  for (let attempt = 1; attempt <= 3; attempt++) {
+    socket.active = false;
+    state.listeners.connect_error.forEach((listener) => listener(new Error('auth')));
+    assert.equal(state.timers.length, attempt);
+    state.timers.at(-1)();
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    assert.equal(state.connects, attempt + 1);
+  }
 });
 
 test('sign-in network notice does not falsely refer to attendance or offline saves', () => {

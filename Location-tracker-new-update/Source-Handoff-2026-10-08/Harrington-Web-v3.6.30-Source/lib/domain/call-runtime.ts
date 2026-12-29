@@ -10,6 +10,7 @@ import { audit } from "@/lib/audit";
 import { requiresActiveMobileChatSession } from "@/lib/domain/mobile-chat-session";
 import { notifyUsers } from "@/lib/notify";
 import { PERMISSIONS } from "@/lib/permissions";
+import { sendPushToUsers, sendSilentPushToUsers } from "@/lib/push";
 
 type ParticipantStatus = "INVITED" | "JOINED" | "DECLINED" | "LEFT" | "MISSED";
 type CallOutcome = "COMPLETED" | "MISSED" | "DECLINED" | "CANCELLED";
@@ -31,9 +32,12 @@ type ActiveCall = {
   createdAt: Date;
   startedAt: Date | null;
   participants: Map<string, CallParticipant>;
+  /** Colleagues whose phone confirmed that it is ringing. */
+  ringingUserIds: Set<string>;
   profiles: Array<{ id: string; name: string; employeeId: string; photoKey: string | null; designation: string }>;
   ringTimer: ReturnType<typeof setTimeout>;
   maxTimer: ReturnType<typeof setTimeout>;
+  alertTimer: ReturnType<typeof setTimeout>;
   ending: boolean;
 };
 
@@ -41,6 +45,9 @@ const calls = new Map<string, ActiveCall>();
 const callByConversation = new Map<string, string>();
 const MAX_PARTICIPANTS = 6;
 const RING_TIMEOUT_MS = 45_000;
+// A phone that got the silent message confirms within a few seconds. When it
+// does not, an ordinary notification follows, which Android shows by itself.
+const RING_CONFIRM_MS = 7_000;
 const MAX_CALL_MS = 8 * 60 * 60_000;
 const DISCONNECT_GRACE_MS = 20_000;
 
@@ -85,6 +92,7 @@ export function registerCallHandlers(io: SocketIOServer, socket: Socket): void {
         createdAt,
         startedAt: null,
         participants,
+        ringingUserIds: new Set<string>(),
         profiles: profiles.map((profile) => ({
           id: profile.id,
           name: profile.name,
@@ -94,10 +102,12 @@ export function registerCallHandlers(io: SocketIOServer, socket: Socket): void {
         })),
         ringTimer: setTimeout(() => void expireInvitations(io, id), RING_TIMEOUT_MS),
         maxTimer: setTimeout(() => void finishCall(io, id, "COMPLETED", "system-time-limit"), MAX_CALL_MS),
+        alertTimer: setTimeout(() => sendPlainAlert(id), RING_CONFIRM_MS),
         ending: false,
       } satisfies ActiveCall;
       call.ringTimer.unref?.();
       call.maxTimer.unref?.();
+      call.alertTimer.unref?.();
       calls.set(id, call);
       callByConversation.set(conversationId, id);
 
@@ -112,28 +122,28 @@ export function registerCallHandlers(io: SocketIOServer, socket: Socket): void {
         actionUrl: `harrington-field://call/${id}`,
         entityType: "CALL",
         entityId: id,
-        push: {
-          // Versioned channel repairs devices where an earlier Android channel
-          // was created without ringtone audio. Android channel sound settings
-          // are immutable after first creation.
-          channelId: "calls-v2",
-          categoryId: "incoming-call",
-          ttlSeconds: Math.ceil(RING_TIMEOUT_MS / 1000),
-          data: {
-            type: "CHAT_CALL_INCOMING",
-            callId: id,
-            conversationId,
-            conversationType: conversation.type,
-            createdBy: userId,
-            callerName: profileName(call, userId),
-            expiresAt: new Date(createdAt.getTime() + RING_TIMEOUT_MS).toISOString(),
-          },
-        },
+        // The phones are called separately below.
+        push: false,
       }).catch(() => undefined);
+      void sendSilentPushToUsers(recipients, callAlertData(call), { ttlSeconds: remainingRingSeconds(call), ringsBySilentPush: true }).catch(() => undefined);
+      void sendPushToUsers(recipients, plainCallAlert(call), { ringsBySilentPush: false }).catch(() => undefined);
       void audit({ actorUserId: userId, action: "CHAT_CALL_STARTED", entityType: "CALL", entityId: id, detail: `Started an audio call with ${participantIds.length} participants.`, metadata: { conversationId } }).catch(() => undefined);
       ack({ ok: true, call: snapshot });
     } catch (error) {
       ack({ ok: false, error: callError(error) });
+    }
+  });
+
+  // The called phone confirms that it rings, so the caller sees "Ringing" and
+  // no second, plain notification follows.
+  socket.on("call:ringing", (payload: { callId?: unknown }) => {
+    try {
+      const call = requireParticipantCall(payload?.callId, userId);
+      if (call.participants.get(userId)?.status !== "INVITED" || call.ringingUserIds.has(userId)) return;
+      call.ringingUserIds.add(userId);
+      io.to(`user:${call.createdBy}`).emit("call:ringing", { callId: call.id, userId });
+    } catch {
+      // The call ended in the meantime.
     }
   });
 
@@ -282,6 +292,7 @@ async function finishCall(io: SocketIOServer, callId: string, outcome: CallOutco
   call.ending = true;
   clearTimeout(call.ringTimer);
   clearTimeout(call.maxTimer);
+  clearTimeout(call.alertTimer);
   const endedAt = new Date();
   const durationSeconds = call.startedAt ? Math.max(0, Math.round((endedAt.getTime() - call.startedAt.getTime()) / 1000)) : 0;
   const answeredParticipantIds = [...call.participants.values()].filter((item) => item.joinedAt).map((item) => item.userId);
@@ -295,6 +306,11 @@ async function finishCall(io: SocketIOServer, callId: string, outcome: CallOutco
           : "USER_ENDED";
   const event = { callId: call.id, conversationId: call.conversationId, outcome, endReason, durationSeconds, endedAt: endedAt.toISOString(), endedBy };
   for (const id of participantIds) io.to(`user:${id}`).emit("call:ended", event);
+  // A closed app has no live connection: this stops its ringtone.
+  const stillRinging = participantIds.filter((id) => id !== call.createdBy && !call.participants.get(id)?.joinedAt);
+  if (stillRinging.length) {
+    void sendSilentPushToUsers(stillRinging, { type: "CHAT_CALL_ENDED", callId: call.id, outcome }, { ttlSeconds: Math.ceil(RING_TIMEOUT_MS / 1000), ringsBySilentPush: true }).catch(() => undefined);
+  }
 
   try {
     const messageId = randomUUID();
@@ -326,6 +342,46 @@ async function finishCall(io: SocketIOServer, callId: string, outcome: CallOutco
   } catch {
     // Signaling cleanup must not be rolled back when durable call-history logging fails.
   }
+}
+
+const remainingRingSeconds = (call: ActiveCall) =>
+  Math.max(1, Math.ceil((call.createdAt.getTime() + RING_TIMEOUT_MS - Date.now()) / 1000));
+
+function callAlertData(call: ActiveCall) {
+  return {
+    type: "CHAT_CALL_INCOMING",
+    callId: call.id,
+    conversationId: call.conversationId,
+    conversationType: call.conversationType,
+    createdBy: call.createdBy,
+    callerName: profileName(call, call.createdBy),
+    expiresAt: new Date(call.createdAt.getTime() + RING_TIMEOUT_MS).toISOString(),
+  };
+}
+
+function plainCallAlert(call: ActiveCall) {
+  return {
+    title: `${profileName(call, call.createdBy)} is calling`,
+    body: call.conversationType === "GROUP" ? `Incoming group audio call in ${call.conversationName || "your team chat"}.` : "Incoming Harrington audio call.",
+    data: { ...callAlertData(call), actionUrl: `harrington-field://call/${call.id}`, entityType: "CALL", entityId: call.id },
+    priority: "high" as const,
+    // Versioned channel repairs devices where an earlier Android channel
+    // was created without ringtone audio. Android channel sound settings
+    // are immutable after first creation.
+    channelId: "calls-v2",
+    categoryId: "incoming-call",
+    ttlSeconds: remainingRingSeconds(call),
+  };
+}
+
+/** For a phone that should ring by itself but did not confirm it. */
+function sendPlainAlert(callId: string): void {
+  const call = calls.get(callId);
+  if (!call || call.ending) return;
+  const silent = [...call.participants.values()]
+    .filter((item) => item.status === "INVITED" && !call.ringingUserIds.has(item.userId))
+    .map((item) => item.userId);
+  if (silent.length) void sendPushToUsers(silent, plainCallAlert(call), { ringsBySilentPush: true }).catch(() => undefined);
 }
 
 function presentCall(call: ActiveCall) {

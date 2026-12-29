@@ -2,14 +2,17 @@ import * as Device from "expo-device";
 import * as Notifications from "expo-notifications";
 import Constants from "expo-constants";
 import * as Updates from "expo-updates";
-import { Platform } from "react-native";
+import { AppState, Platform } from "react-native";
 import { apiJson } from "../api/client";
 import { DevicePreferences } from "../auth/session";
+import { ANSWER_CALL_ACTION, DECLINE_CALL_ACTION, prepareCallAlerts } from "../calls/incomingAlert";
 import { ENV } from "../config/env";
 
 let configured = false;
 export const INCOMING_CALL_CATEGORY = "incoming-call";
 export const INCOMING_CALL_CHANNEL = "calls-v2";
+/** Tells the server this phone rings by itself from a silent call message. */
+const CALL_ALERTS_VERSION = 1;
 
 export async function configureNotificationInfrastructure() {
   if (Platform.OS === "android") {
@@ -33,14 +36,12 @@ export async function configureNotificationInfrastructure() {
         vibrationPattern: [0, 500, 250, 500, 250, 700],
         lightColor: "#D8B26A",
       }),
+      prepareCallAlerts(),
     ]);
   }
   await Notifications.setNotificationCategoryAsync(INCOMING_CALL_CATEGORY, [
-    {
-      identifier: "OPEN_CALL",
-      buttonTitle: "Open call",
-      options: { opensAppToForeground: true },
-    },
+    { identifier: DECLINE_CALL_ACTION, buttonTitle: "Decline", options: { opensAppToForeground: false, isDestructive: true } },
+    { identifier: ANSWER_CALL_ACTION, buttonTitle: "Answer", options: { opensAppToForeground: true } },
   ]);
 }
 
@@ -48,12 +49,12 @@ export function configureNotificationPresentation() {
   if (configured) return;
   configured = true;
   Notifications.setNotificationHandler({
-    handleNotification: async () => ({
-      shouldShowBanner: true,
-      shouldShowList: true,
-      shouldPlaySound: true,
-      shouldSetBadge: true,
-    }),
+    // Asked while the app is open, where the call screen itself rings, and for
+    // a moment after it left the screen, when the pop-up is needed.
+    handleNotification: async (notification) => {
+      const show = notification.request.content.data?.type !== "CHAT_CALL_INCOMING" || AppState.currentState !== "active";
+      return { shouldShowBanner: show, shouldShowList: show, shouldPlaySound: show, shouldSetBadge: show };
+    },
   });
 }
 
@@ -90,13 +91,10 @@ export async function registerPushNotifications() {
       updateId: Updates.updateId ?? null,
       updateChannel: Updates.channel ?? null,
       embeddedBundle: Updates.isEmbeddedLaunch ?? null,
+      callAlerts: Platform.OS === "android" ? CALL_ALERTS_VERSION : 0,
     }),
   });
   return true;
-}
-
-export function isIncomingCallNotification(response: Notifications.NotificationResponse) {
-  return response.notification.request.content.data?.type === "CHAT_CALL_INCOMING";
 }
 
 export async function unregisterPushNotifications() {

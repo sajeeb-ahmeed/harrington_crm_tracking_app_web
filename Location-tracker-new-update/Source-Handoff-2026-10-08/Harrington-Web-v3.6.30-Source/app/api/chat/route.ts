@@ -19,6 +19,7 @@ import { boundedPage, jsonError, parsePositiveInt } from "@/lib/request";
 import { withTransaction } from "@/db/mysql";
 import { writeCheckpoint } from "@/lib/domain/checkpoint-tracking";
 import { presentMessageLocation } from "@/lib/domain/chat-location";
+import { parseReaction, reactionUpdate } from "@/lib/domain/chat-reactions";
 import { requiresActiveMobileChatSession } from "@/lib/domain/mobile-chat-session";
 
 export const runtime = "nodejs";
@@ -71,6 +72,8 @@ export async function GET(request: Request) {
       return Response.json({
         conversation,
         members,
+        // Phones show the emoji row only when the server can store it.
+        features: ["reactions"],
         messages: rows.reverse().map((row) => presentMessageLocation(withDeliveryState({ ...row, sender: userMap.get(row.senderId) || null, attachments: (row.attachmentIds || []).map((id) => attachmentMap.get(id)).filter(Boolean) }, memberships), canViewMessageLocation)),
         pagination: { page: safePage, limit, total, totalPages: Math.ceil(total / limit) },
       });
@@ -320,6 +323,20 @@ export async function PATCH(request: Request) {
       await Notification.updateMany({ userId: actor.id, entityType: "CONVERSATION", entityId: conversationId, readAt: null }, { $set: { readAt } });
       emitRealtime("conversation:read", { conversationId, userId: actor.id, readAt: readAt.toISOString() }, [`conversation:${conversationId}`]);
       return Response.json({ ok: true, readAt });
+    }
+    if (action === "REACT") {
+      requirePermission(actor, PERMISSIONS.CHAT_SEND);
+      const emoji = parseReaction(body.emoji);
+      if (emoji === null) return Response.json({ error: "This reaction is not available." }, { status: 400 });
+      if (requiresActiveMobileChatSession(request.headers.get("x-client-platform"), actor.role) && !(await AttendanceSession.exists({ employeeId: actor.id, status: "OPEN" }))) {
+        return Response.json({ error: "Check in from Harrington Field before reacting to messages." }, { status: 409 });
+      }
+      const messageId = String(body.messageId || "");
+      const message = await Message.findOneAndUpdate({ id: messageId, conversationId, deletedAt: null }, reactionUpdate(actor.id, emoji), { new: true });
+      if (!message) return Response.json({ error: "This message is no longer available." }, { status: 404 });
+      const reactions = message.reactions || {};
+      emitRealtime("message:reaction", { conversationId, messageId, reactions }, [`conversation:${conversationId}`]);
+      return Response.json({ messageId, reactions });
     }
     requirePermission(actor, PERMISSIONS.CHAT_GROUP_MANAGE);
     if (conversation.type !== "GROUP" || !conversation.adminIds.includes(actor.id)) return Response.json({ error: "Only a group administrator can manage this conversation." }, { status: 403 });

@@ -338,6 +338,8 @@ export interface MessageRecord {
     startedAt: Date | null;
     endedAt: Date;
   } | null;
+  /** One emoji per person, by user id. */
+  reactions?: Record<string, string>;
   editedAt: Date | null;
   deletedAt: Date | null;
   createdAt: Date;
@@ -395,6 +397,8 @@ export interface PushDeviceRecord {
   platform: "android" | "ios";
   appVersion: string;
   buildNumber: number | null;
+  /** 1 or higher: the app rings by itself from a silent call message. */
+  callAlerts?: number;
   enabled: boolean;
   lastSeenAt: Date;
   createdAt: Date;
@@ -514,7 +518,7 @@ export const Message = sqlModel<MessageRecord>({ name: "Message", key: (row) => 
 export const Attachment = sqlModel<AttachmentRecord>({ name: "Attachment", key: (row) => row.id, unique: [(row) => row.gridFsId], timestamps: false, defaults: () => ({ messageId: null, createdAt: new Date() }) });
 export const Task = sqlModel<TaskRecord>({ name: "Task", key: (row) => row.id, defaults: () => ({ description: "", status: "TODO", priority: "MEDIUM", assignedTo: [], dueDate: null, clientId: null, visitId: null, progress: 0, completionNote: null, completedAt: null }) });
 export const Notification = sqlModel<NotificationRecord>({ name: "Notification", key: (row) => row.id, timestamps: false, defaults: () => ({ priority: "MEDIUM", actionUrl: null, entityType: null, entityId: null, readAt: null, createdAt: new Date() }) });
-export const PushDevice = sqlModel<PushDeviceRecord>({ name: "PushDevice", key: (row) => row.id, unique: [(row) => row.userId && row.deviceId ? `${row.userId}:${row.deviceId}` : null, (row) => row.expoPushToken], defaults: () => ({ appVersion: "", buildNumber: null, enabled: true, lastSeenAt: new Date() }) });
+export const PushDevice = sqlModel<PushDeviceRecord>({ name: "PushDevice", key: (row) => row.id, unique: [(row) => row.userId && row.deviceId ? `${row.userId}:${row.deviceId}` : null, (row) => row.expoPushToken], defaults: () => ({ appVersion: "", buildNumber: null, callAlerts: 0, enabled: true, lastSeenAt: new Date() }) });
 export const SystemSetting = sqlModel<SystemSettingRecord>({ name: "SystemSetting", key: (row) => row.key, defaults: () => ({ description: "", updatedBy: null }) });
 export const LeaveRequest = sqlModel<LeaveRequestRecord>({ name: "LeaveRequest", key: (row) => row.id, defaults: () => ({ status: "PENDING", reviewedBy: null, reviewNote: null, reviewedAt: null }) });
 export const Announcement = sqlModel<AnnouncementRecord>({ name: "Announcement", key: (row) => row.id, defaults: () => ({ audienceRoles: [], status: "DRAFT", publishedAt: null, expiresAt: null }) });

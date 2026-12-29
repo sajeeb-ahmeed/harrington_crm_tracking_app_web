@@ -1,11 +1,14 @@
-import Feather from "@expo/vector-icons/Feather";
 import * as Device from "expo-device";
 import * as Location from "expo-location";
 import * as SecureStore from "expo-secure-store";
 import { useCallback, useEffect, useState } from "react";
-import { AppState, Platform, Pressable, StyleSheet, Text, View } from "react-native";
+import { AppState, Platform, Text, View } from "react-native";
+import { closingStopsTracking } from "../calls/nativeCalling";
 import { getNativeReliabilityEvidence, lastBackgroundStopAt, openAppSettings, requestBatteryReliability } from "../tracking/nativeReliability";
+import { makeStyles } from "../theme";
 import { fonts } from "../theme/typography";
+import { Notice, TextButton } from "./ui";
+import { timeOf } from "./workday";
 
 // Android phone makers stop background apps to save battery, which pauses the
 // work-session location service until the app is opened again. This card shows
@@ -14,7 +17,7 @@ import { fonts } from "../theme/typography";
 
 const OEM_TIP_DONE_KEY = "harrington.reliability.oemTipDone.v1";
 
-type Check = { batteryOk: boolean; backgroundOk: boolean; oemTipDone: boolean; stoppedAt: number };
+type Check = { batteryOk: boolean; backgroundOk: boolean; closingOk: boolean; oemTipDone: boolean; stoppedAt: number };
 
 function oemTip(): string | null {
   const maker = `${Device.manufacturer ?? ""} ${Device.brand ?? ""}`.toLowerCase();
@@ -28,10 +31,11 @@ function oemTip(): string | null {
 }
 
 async function readCheck(): Promise<Check> {
-  const [evidence, background, oemTipDone] = await Promise.all([
+  const [evidence, background, oemTipDone, stopsOnClose] = await Promise.all([
     getNativeReliabilityEvidence().catch(() => null),
     Location.getBackgroundPermissionsAsync().catch(() => null),
     SecureStore.getItemAsync(OEM_TIP_DONE_KEY).catch(() => null),
+    closingStopsTracking(),
   ]);
   const stoppedAt = await lastBackgroundStopAt(evidence).catch(() => 0);
   // "Done" is a time. Older versions stored "1", which counts as long ago.
@@ -39,29 +43,35 @@ async function readCheck(): Promise<Check> {
   return {
     batteryOk: !evidence || (evidence.batteryOptimizationExempt === true && evidence.backgroundRestricted !== true),
     backgroundOk: background?.granted === true,
+    closingOk: !stopsOnClose,
     // The guide comes back when the phone stopped tracking after "Done".
     oemTipDone: doneAt > 0 && stoppedAt <= doneAt,
     stoppedAt,
   };
 }
 
-export function TrackingReliabilityCard({ visible }: { visible: boolean }) {
+/** What Android still needs before the app may record with the screen off; null while it is being read. */
+export function useReliability(active: boolean) {
   const [check, setCheck] = useState<Check | null>(null);
-  const [busy, setBusy] = useState(false);
-  const tip = oemTip();
-
   const refresh = useCallback(() => { void readCheck().then(setCheck); }, []);
   useEffect(() => {
-    if (!visible || Platform.OS !== "android") return;
+    if (!active || Platform.OS !== "android") return;
     refresh();
     const subscription = AppState.addEventListener("change", (next) => { if (next === "active") refresh(); });
     return () => subscription.remove();
-  }, [visible, refresh]);
+  }, [active, refresh]);
+  const tip = oemTip();
+  const showTip = Boolean(tip && check && !check.oemTipDone);
+  return { check, refresh, tip, showTip, ready: Boolean(check?.batteryOk && check.backgroundOk && check.closingOk) };
+}
 
-  if (!visible || Platform.OS !== "android" || !check) return null;
-  const showTip = Boolean(tip) && !check.oemTipDone;
-  if (check.batteryOk && check.backgroundOk && !showTip) return null;
+export function TrackingReliabilityCard({ visible }: { visible: boolean }) {
+  const { check, refresh, tip, showTip, ready } = useReliability(visible);
+  const [busy, setBusy] = useState(false);
+  const styles = useStyles();
+  if (!visible || !check || (ready && !showTip)) return null;
 
+  const powerOk = check.batteryOk && check.backgroundOk && !showTip;
   const run = async (work: () => Promise<unknown>) => {
     if (busy) return;
     setBusy(true);
@@ -72,63 +82,35 @@ export function TrackingReliabilityCard({ visible }: { visible: boolean }) {
   };
 
   return (
-    <View style={styles.card}>
-      <View style={styles.titleRow}>
-        <Feather color="#D8B26A" name="battery-charging" size={15} />
-        <Text style={styles.title}>Keep location sharing reliable</Text>
+    <Notice icon={powerOk ? "phone" : "battery-charging"} title={powerOk ? "Keep recording when the app is closed" : "Keep recording with the screen off"} tone="warning">
+      {powerOk ? null : <Text style={styles.body}>Your phone may stop apps to save battery. These settings keep your work recorded.</Text>}
+      <View style={styles.steps}>
+        {check.batteryOk ? null : <TextButton disabled={busy} label="1. Allow running in background" onPress={() => void run(() => requestBatteryReliability({ force: true }))} />}
+        {check.backgroundOk ? null : <TextButton disabled={busy} label={`${check.batteryOk ? "1" : "2"}. Location: choose “Allow all the time”`} onPress={() => void run(() => Location.requestBackgroundPermissionsAsync())} />}
       </View>
-      <Text style={styles.body}>
-        Your phone may pause background apps to save battery. These settings keep your work session visible to your manager. Battery use stays low: the app sends updates less often while you stay in one place.
-      </Text>
-
-      {!check.batteryOk ? (
-        <Pressable accessibilityRole="button" disabled={busy} onPress={() => void run(() => requestBatteryReliability({ force: true }))} style={({ pressed }) => [styles.action, pressed && styles.pressed]}>
-          <Text style={styles.actionText}>1. Allow running in background</Text>
-          <Feather color="#D8B26A" name="chevron-right" size={16} />
-        </Pressable>
-      ) : null}
-
-      {!check.backgroundOk ? (
-        <Pressable accessibilityRole="button" disabled={busy} onPress={() => void run(() => Location.requestBackgroundPermissionsAsync())} style={({ pressed }) => [styles.action, pressed && styles.pressed]}>
-          <Text style={styles.actionText}>{check.batteryOk ? "1" : "2"}. Location: choose “Allow all the time”</Text>
-          <Feather color="#D8B26A" name="chevron-right" size={16} />
-        </Pressable>
-      ) : null}
-
+      {check.closingOk ? null : (
+        <>
+          <Text style={styles.body}>Closing the app stops the recording on this phone. In app settings, tap Permissions, then Phone, then Don’t allow. Calls in this app keep working.</Text>
+          <TextButton disabled={busy} label="Open app settings" onPress={() => void run(openAppSettings)} />
+        </>
+      )}
       {showTip ? (
-        <View style={styles.tip}>
-          {check.stoppedAt > 0 ? (
-            <Text style={styles.stopText}>
-              Your phone stopped Harrington Field in the background at {new Date(check.stoppedAt).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}. Please check these settings again.
-            </Text>
-          ) : null}
-          <Text style={styles.tipText}>{tip}</Text>
-          <View style={styles.tipActions}>
-            <Pressable accessibilityRole="button" disabled={busy} onPress={() => void run(() => openAppSettings())} style={({ pressed }) => [styles.tipButton, pressed && styles.pressed]}>
-              <Text style={styles.tipButtonText}>Open app settings</Text>
-            </Pressable>
-            <Pressable accessibilityRole="button" disabled={busy} onPress={() => void run(() => SecureStore.setItemAsync(OEM_TIP_DONE_KEY, String(Date.now())))} style={({ pressed }) => [styles.tipButton, pressed && styles.pressed]}>
-              <Text style={styles.tipButtonText}>Done</Text>
-            </Pressable>
+        <>
+          {check.stoppedAt > 0 ? <Text style={styles.stopped}>Your phone stopped Harrington Field in the background at {timeOf(check.stoppedAt)}. Please check these settings again.</Text> : null}
+          <Text style={styles.body}>{tip}</Text>
+          <View style={styles.actions}>
+            <TextButton disabled={busy} label="Open app settings" onPress={() => void run(() => openAppSettings())} />
+            <TextButton disabled={busy} label="Done" onPress={() => void run(() => SecureStore.setItemAsync(OEM_TIP_DONE_KEY, String(Date.now())))} />
           </View>
-        </View>
+        </>
       ) : null}
-    </View>
+    </Notice>
   );
 }
 
-const styles = StyleSheet.create({
-  card: { backgroundColor: "rgba(32,42,36,0.94)", borderColor: "rgba(216,178,106,0.30)", borderRadius: 14, borderWidth: 1, marginHorizontal: 24, marginTop: 14, padding: 13 },
-  titleRow: { alignItems: "center", flexDirection: "row", gap: 8 },
-  title: { color: "#F4F1E9", fontFamily: fonts.semibold, fontSize: 12 },
-  body: { color: "#AEB9B4", fontFamily: fonts.regular, fontSize: 11, lineHeight: 17, marginTop: 6 },
-  action: { alignItems: "center", borderColor: "rgba(216,178,106,0.28)", borderRadius: 10, borderWidth: 1, flexDirection: "row", justifyContent: "space-between", marginTop: 9, minHeight: 44, paddingHorizontal: 12 },
-  actionText: { color: "#F4F1E9", flex: 1, fontFamily: fonts.medium, fontSize: 12 },
-  tip: { borderTopColor: "rgba(216,178,106,0.16)", borderTopWidth: 1, marginTop: 10, paddingTop: 9 },
-  stopText: { color: "#F2C879", fontFamily: fonts.medium, fontSize: 11, lineHeight: 17, marginBottom: 6 },
-  tipText: { color: "#CDE4D8", fontFamily: fonts.regular, fontSize: 11, lineHeight: 17 },
-  tipActions: { flexDirection: "row", gap: 8, marginTop: 8 },
-  tipButton: { alignItems: "center", borderColor: "rgba(216,178,106,0.28)", borderRadius: 10, borderWidth: 1, justifyContent: "center", minHeight: 40, paddingHorizontal: 12 },
-  tipButtonText: { color: "#D8B26A", fontFamily: fonts.medium, fontSize: 12 },
-  pressed: { opacity: 0.75 },
-});
+const useStyles = makeStyles((c) => ({
+  body: { color: c.muted, fontFamily: fonts.regular, fontSize: 13.5, lineHeight: 20 },
+  stopped: { color: c.text, fontFamily: fonts.medium, fontSize: 13.5, lineHeight: 20, marginBottom: 4 },
+  steps: { marginVertical: 4 },
+  actions: { flexDirection: "row", gap: 20, marginTop: 4 },
+}));

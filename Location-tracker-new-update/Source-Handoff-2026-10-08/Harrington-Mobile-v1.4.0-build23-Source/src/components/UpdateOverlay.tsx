@@ -1,7 +1,8 @@
 import { useEffect, useState, useSyncExternalStore } from "react";
-import { ActivityIndicator, AppState, Image, Pressable, StyleSheet, Text, View } from "react-native";
+import { ActivityIndicator, AppState, Text, View } from "react-native";
 import * as Updates from "expo-updates";
-import { colors } from "./ui";
+import { TextButton, Wordmark } from "./ui";
+import { makeStyles, useTheme } from "../theme";
 import { fonts } from "../theme/typography";
 import {
   dismissVisibleUpdate,
@@ -19,6 +20,8 @@ export function UpdateOverlay() {
   const phase = useSyncExternalStore(subscribeVisibleUpdatePhase, getVisibleUpdatePhase);
   const { downloadProgress } = Updates.useUpdates();
   const [, setTick] = useState(0);
+  const c = useTheme();
+  const styles = useStyles();
 
   // Re-check once a second while shown, and on return to the app: a phase past
   // its limit then disappears even if nothing else happens.
@@ -43,47 +46,25 @@ export function UpdateOverlay() {
 
   return (
     <View accessibilityLiveRegion="polite" accessibilityRole="progressbar" style={styles.cover}>
-      <Image
-        accessibilityLabel="Harrington"
-        resizeMode="contain"
-        source={require("../../assets/harrington-wordmark.png")}
-        style={styles.wordmark}
-      />
-      <ActivityIndicator color={colors.green} size="large" />
+      <Wordmark height={38} />
+      <ActivityIndicator color={c.ink} size="small" style={styles.spinner} />
       <Text style={styles.label}>{label}</Text>
       {phase === "checking" ? null : (
         <View style={styles.track}>
           <View style={[styles.fill, { width: `${phase === "applying" ? 100 : percent}%` }]} />
         </View>
       )}
-      {phase === "applying" ? null : (
-        <Pressable accessibilityRole="button" hitSlop={12} onPress={dismissVisibleUpdate} style={({ pressed }) => [styles.skip, pressed && styles.pressed]}>
-          <Text style={styles.skipText}>Continue</Text>
-        </Pressable>
-      )}
+      {phase === "applying" ? null : <View style={styles.skip}><TextButton centered label="Continue" onPress={dismissVisibleUpdate} /></View>}
     </View>
   );
 }
 
-const styles = StyleSheet.create({
-  cover: {
-    position: "absolute",
-    top: 0,
-    right: 0,
-    bottom: 0,
-    left: 0,
-    alignItems: "center",
-    backgroundColor: colors.paper,
-    justifyContent: "center",
-    paddingHorizontal: 32,
-    zIndex: 1000,
-    elevation: 1000,
-  },
-  wordmark: { height: 54, marginBottom: 28, maxWidth: 292, tintColor: colors.deepGreen, width: "78%" },
-  label: { color: colors.ink, fontFamily: fonts.semibold, fontSize: 14, marginTop: 16 },
-  track: { backgroundColor: colors.line, borderRadius: 4, height: 8, marginTop: 14, maxWidth: 280, overflow: "hidden", width: "80%" },
-  fill: { backgroundColor: colors.green, borderRadius: 4, height: 8 },
-  skip: { marginTop: 28, paddingHorizontal: 18, paddingVertical: 10 },
-  skipText: { color: colors.muted, fontFamily: fonts.medium, fontSize: 13 },
-  pressed: { opacity: 0.6 },
-});
+const useStyles = makeStyles((c) => ({
+  cover: { alignItems: "center", backgroundColor: c.bg, bottom: 0, elevation: 1000, justifyContent: "center", left: 0, paddingHorizontal: 32, position: "absolute", right: 0, top: 0, zIndex: 1000 },
+  spinner: { marginTop: 28 },
+  // As wide as the screen: Android measures these words before their font is ready.
+  label: { alignSelf: "stretch", color: c.text, fontFamily: fonts.medium, fontSize: 15, marginTop: 14, textAlign: "center" },
+  track: { backgroundColor: c.tick, borderRadius: 3, height: 6, marginTop: 16, maxWidth: 260, overflow: "hidden", width: "80%" },
+  fill: { backgroundColor: c.fill, borderRadius: 3, height: 6 },
+  skip: { alignSelf: "stretch", marginTop: 26 },
+}));

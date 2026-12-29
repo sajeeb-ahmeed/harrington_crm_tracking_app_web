@@ -1,21 +1,15 @@
 import { useState } from "react";
-import { Platform, StyleSheet, Text, View } from "react-native";
+import { Modal, Platform, ScrollView, Text, View } from "react-native";
+import { SafeAreaView } from "react-native-safe-area-context";
 import { apiJson } from "../api/client";
 import { logout } from "../api/auth";
 import { DevicePreferences, LOCATION_CONSENT_VERSION, type ConsentRecord } from "../auth/session";
-import {
-  BrandHeader,
-  Card,
-  Notice,
-  PrimaryButton,
-  Screen,
-  colors,
-  sharedStyles,
-} from "../components/ui";
+import { Notice, Page, PrimaryButton, Row, TextButton } from "../components/ui";
 import { useAppStore } from "../state/store";
 import { requestTrackingPermissions } from "../tracking/permissions";
 import { Queue } from "../tracking/queue";
 import { ENV } from "../config/env";
+import { makeStyles } from "../theme";
 import { fonts } from "../theme/typography";
 import { requestNotificationPermission } from "../notifications/service";
 import { requestBatteryReliability } from "../tracking/nativeReliability";
@@ -43,6 +37,8 @@ export function ConsentScreen() {
   const account = useAppStore((state) => state.account);
   const [accepting, setAccepting] = useState(false);
   const [warning, setWarning] = useState("");
+  const [reading, setReading] = useState(false);
+  const styles = useStyles();
 
   const accept = async () => {
     if (!account?.id) {
@@ -144,56 +140,54 @@ export function ConsentScreen() {
   };
 
   return (
-    <Screen>
-      <BrandHeader eyebrow="WORK POLICY & PERMISSIONS" />
-      <View>
-        <Text style={sharedStyles.title}>Review before continuing</Text>
-        <Text style={sharedStyles.subtitle}>
-          Check-in access is requested after you agree. Microphone access is requested later, only when you use voice or calling.
-        </Text>
-      </View>
-      <Card title="Work-location disclosure">
-        {disclosureItems.map(([label, detail]) => (
-          <View key={label} style={styles.disclosureRow}>
-            <View style={styles.numberDot}>
-              <Text style={styles.numberDotText}>{label.slice(0, 1)}</Text>
+    <SafeAreaView style={styles.safe}>
+      <ScrollView contentContainerStyle={styles.content} showsVerticalScrollIndicator={false}>
+        <Text accessibilityRole="header" style={styles.title}>Before you start</Text>
+        <Text style={styles.subtitle}>Harrington Field needs three things from this phone.</Text>
+        <Row detail="Recorded from check-in to check-out, even when the app is closed or not in use. Your managers can see it." icon="map-pin" title="Location" />
+        <Row detail="Messages, calls, and a warning when Location turns off." icon="bell" title="Notifications" />
+        <Row detail="Used only for voice messages and calls." icon="mic" title="Microphone" />
+        <View style={styles.policy}><TextButton label="Read the full location policy" onPress={() => setReading(true)} /></View>
+        <View style={styles.space} />
+        {warning ? <Notice tone="error">{warning}</Notice> : null}
+        <Text style={styles.footnote}>By agreeing you accept the full location policy.</Text>
+        <PrimaryButton label="Agree and continue" loading={accepting} onPress={() => void accept()} />
+        <PrimaryButton
+          disabled={accepting}
+          label="Sign out without accepting"
+          onPress={() => {
+            resetAuth();
+            void logout().catch(() => undefined);
+          }}
+          tone="bare"
+        />
+      </ScrollView>
+      <Modal animationType="slide" navigationBarTranslucent onRequestClose={() => setReading(false)} statusBarTranslucent visible={reading}>
+        <Page onBack={() => setReading(false)} title="Location policy">
+          {disclosureItems.map(([label, detail]) => (
+            <View key={label} style={styles.item}>
+              <Text style={styles.itemTitle}>{label}</Text>
+              <Text style={styles.itemText}>{detail}</Text>
             </View>
-            <View style={styles.disclosureCopy}>
-              <Text style={styles.disclosureLabel}>{label}</Text>
-              <Text style={styles.disclosureText}>{detail}</Text>
-            </View>
-          </View>
-        ))}
-      </Card>
-      <Notice tone="warning">{CONSENT_COPY}</Notice>
-      {warning ? <Notice tone="error">{warning}</Notice> : null}
-      <PrimaryButton
-        label="Agree and set up work access"
-        loading={accepting}
-        onPress={() => void accept()}
-      />
-      <PrimaryButton
-        label="Sign out without accepting"
-        disabled={accepting}
-        tone="secondary"
-        onPress={() => {
-          resetAuth();
-          void logout().catch(() => undefined);
-        }}
-      />
-      <Text style={styles.footnote}>
-        Signing out leaves device permissions unrequested.
-      </Text>
-    </Screen>
+          ))}
+          <Text style={[styles.itemTitle, styles.agreement]}>What you agree to</Text>
+          <Text style={styles.itemText}>{CONSENT_COPY}</Text>
+        </Page>
+      </Modal>
+    </SafeAreaView>
   );
 }
 
-const styles = StyleSheet.create({
-  disclosureRow: { flexDirection: "row", gap: 12, paddingVertical: 10 },
-  numberDot: { alignItems: "center", backgroundColor: colors.paleBlue, borderRadius: 18, height: 36, justifyContent: "center", width: 36 },
-  numberDotText: { color: colors.blue, fontFamily: fonts.extraBold, fontSize: 13 },
-  disclosureCopy: { flex: 1 },
-  disclosureLabel: { color: colors.navy, fontFamily: fonts.bold, fontSize: 13 },
-  disclosureText: { color: colors.muted, fontFamily: fonts.regular, fontSize: 12, lineHeight: 19, marginTop: 2 },
-  footnote: { color: colors.muted, fontFamily: fonts.regular, fontSize: 11, lineHeight: 18, textAlign: "center" },
-});
+const useStyles = makeStyles((c) => ({
+  safe: { backgroundColor: c.bg, flex: 1 },
+  content: { flexGrow: 1, paddingBottom: 18, paddingHorizontal: 20, paddingTop: 40 },
+  title: { color: c.text, fontFamily: fonts.semibold, fontSize: 28, letterSpacing: -0.4 },
+  subtitle: { color: c.muted, fontFamily: fonts.regular, fontSize: 15, lineHeight: 22, marginBottom: 14, marginTop: 8 },
+  policy: { alignItems: "flex-start", marginTop: 10 },
+  space: { flex: 1, minHeight: 24 },
+  footnote: { color: c.muted, fontFamily: fonts.regular, fontSize: 13.5, lineHeight: 20, marginBottom: 12, marginTop: 12, textAlign: "center" },
+  item: { borderBottomColor: c.line, borderBottomWidth: 1, paddingVertical: 14 },
+  itemTitle: { color: c.text, fontFamily: fonts.semibold, fontSize: 15, lineHeight: 21 },
+  itemText: { color: c.muted, fontFamily: fonts.regular, fontSize: 14, lineHeight: 22, marginTop: 3 },
+  agreement: { marginTop: 22 },
+}));

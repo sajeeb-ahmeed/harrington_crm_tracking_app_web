@@ -1,15 +1,16 @@
 import { useEffect, useState } from "react";
 import { useFonts } from "expo-font";
-import { ActivityIndicator, AppState, Image, Linking, Pressable, StyleSheet, Text, View } from "react-native";
+import { ActivityIndicator, AppState, Linking, ScrollView, Text, View } from "react-native";
 import { SafeAreaProvider } from "react-native-safe-area-context";
 import { refresh } from "./src/api/auth";
 import { DevicePreferences, Session } from "./src/auth/session";
-import { colors } from "./src/components/ui";
+import { PrimaryButton, Wordmark } from "./src/components/ui";
 import { ENV } from "./src/config/env";
 import { CallProvider } from "./src/calls/CallProvider";
 import { registerIncomingCallBackgroundTask } from "./src/calls/backgroundIncomingCall";
 import { AppNavigation } from "./src/navigation";
 import { useAppStore } from "./src/state/store";
+import { makeStyles, ThemeKeeper, useTheme } from "./src/theme";
 import { fontAssets, fonts } from "./src/theme/typography";
 import { OfflineQueue } from "./src/sync/offlineQueue";
 import { startAppMutationMonitor, stopAppMutationMonitor } from "./src/sync/service";
@@ -38,6 +39,8 @@ export default function App() {
   const authenticated = useAppStore((state) => state.authenticated);
   const consented = useAppStore((state) => state.consented);
   const set = useAppStore((state) => state.set);
+  const c = useTheme();
+  const styles = useStyles();
 
   useEffect(() => installGlobalCrashTelemetry(), []);
 
@@ -240,13 +243,9 @@ export default function App() {
   ) {
     return (
       <View style={styles.boot}>
-        <Image
-          accessibilityLabel="Harrington"
-          resizeMode="contain"
-          source={require("./assets/harrington-wordmark.png")}
-          style={styles.bootWordmark}
-        />
-        <ActivityIndicator color={colors.green} size="small" />
+        <ThemeKeeper />
+        <Wordmark height={38} />
+        <ActivityIndicator color={c.ink} size="small" style={styles.bootSpinner} />
         <Text style={styles.bootText}>Preparing your workspace…</Text>
         <UpdateOverlay />
       </View>
@@ -255,27 +254,22 @@ export default function App() {
 
   if (releaseDecision?.updateRequired) {
     return (
-      <View style={styles.updateGate}>
-        <Image accessibilityLabel="Harrington" resizeMode="contain" source={require("./assets/harrington-wordmark.png")} style={styles.updateWordmark} />
-        <View style={styles.updateCard}>
-          <Text style={styles.updateEyebrow}>COMPANY APP UPDATE</Text>
-          <Text style={styles.updateTitle}>A required update is ready</Text>
-          <Text style={styles.updateBody}>This device is using build {ENV.BUILD_NUMBER}. Harrington Field build {releaseDecision.policy.minimumBuild} or newer is required to continue securely.</Text>
-          {updateOffer(releaseDecision) ? <AppUpdateCard required /> : releaseDecision.policy.androidApkUrl ? (
-            <Pressable accessibilityRole="button" onPress={() => void Linking.openURL(releaseDecision.policy.androidApkUrl!)} style={styles.updateButton}>
-              <Text style={styles.updateButtonText}>Update Harrington Field</Text>
-            </Pressable>
-          ) : <Text style={styles.updateHelp}>Please contact your administrator for the latest company-signed app update.</Text>}
-          <Pressable accessibilityRole="button" onPress={() => void checkMobileReleasePolicy().then(setReleaseDecision)} style={styles.updateRetry}>
-            <Text style={styles.updateRetryText}>Check again</Text>
-          </Pressable>
-        </View>
-      </View>
+      <ScrollView contentContainerStyle={styles.updateGate} style={styles.updatePage}>
+        <ThemeKeeper />
+        <Wordmark height={30} />
+        <Text style={styles.updateTitle}>Update the app to continue</Text>
+        <Text style={styles.updateBody}>This phone has build {ENV.BUILD_NUMBER}. Harrington Field build {releaseDecision.policy.minimumBuild} or newer is needed to work.</Text>
+        {updateOffer(releaseDecision) ? <AppUpdateCard required /> : releaseDecision.policy.androidApkUrl
+          ? <PrimaryButton label="Update Harrington Field" onPress={() => void Linking.openURL(releaseDecision.policy.androidApkUrl!)} />
+          : <Text style={styles.updateBody}>Ask your office for the newest Harrington Field app.</Text>}
+        <PrimaryButton label="Check again" onPress={() => void checkMobileReleasePolicy().then(setReleaseDecision)} tone="bare" />
+      </ScrollView>
     );
   }
 
   return (
     <SafeAreaProvider>
+      <ThemeKeeper />
       <CallProvider>
         <LocationOffGate>
           <AppNavigation />
@@ -286,19 +280,13 @@ export default function App() {
   );
 }
 
-const styles = StyleSheet.create({
-  boot: { alignItems: "center", backgroundColor: colors.paper, flex: 1, justifyContent: "center", paddingHorizontal: 32 },
-  bootWordmark: { height: 54, marginBottom: 24, maxWidth: 292, tintColor: colors.deepGreen, width: "78%" },
-  bootText: { color: colors.muted, fontFamily: fonts.medium, fontSize: 12, letterSpacing: 0.25, marginTop: 14 },
-  updateGate: { alignItems: "center", backgroundColor: colors.deepGreen, flex: 1, justifyContent: "center", padding: 24 },
-  updateWordmark: { height: 52, marginBottom: 26, tintColor: "#F4F1E9", width: 250 },
-  updateCard: { backgroundColor: colors.paper, borderRadius: 24, maxWidth: 420, padding: 26, width: "100%" },
-  updateEyebrow: { color: "#9B6B1C", fontFamily: fonts.bold, fontSize: 10, letterSpacing: 1.4 },
-  updateTitle: { color: colors.deepGreen, fontFamily: fonts.bold, fontSize: 22, lineHeight: 28, marginTop: 10 },
-  updateBody: { color: colors.muted, fontFamily: fonts.regular, fontSize: 13, lineHeight: 20, marginTop: 10 },
-  updateButton: { alignItems: "center", backgroundColor: "#0E7A55", borderRadius: 14, marginTop: 22, padding: 15 },
-  updateButtonText: { color: "#FFFFFF", fontFamily: fonts.bold, fontSize: 13 },
-  updateHelp: { backgroundColor: "#F4E8CE", borderRadius: 12, color: "#684918", fontFamily: fonts.medium, fontSize: 12, lineHeight: 18, marginTop: 20, padding: 14 },
-  updateRetry: { alignItems: "center", marginTop: 10, padding: 10 },
-  updateRetryText: { color: colors.deepGreen, fontFamily: fonts.semibold, fontSize: 12 },
-});
+const useStyles = makeStyles((c) => ({
+  boot: { alignItems: "center", backgroundColor: c.bg, flex: 1, justifyContent: "center", paddingHorizontal: 32 },
+  bootSpinner: { marginTop: 28 },
+  // As wide as the screen: Android measures these words before their font is ready.
+  bootText: { alignSelf: "stretch", color: c.muted, fontFamily: fonts.regular, fontSize: 14, marginTop: 14, textAlign: "center" },
+  updatePage: { backgroundColor: c.bg },
+  updateGate: { flexGrow: 1, gap: 14, justifyContent: "center", padding: 24 },
+  updateTitle: { color: c.text, fontFamily: fonts.semibold, fontSize: 26, marginTop: 34 },
+  updateBody: { color: c.muted, fontFamily: fonts.regular, fontSize: 15, lineHeight: 23 },
+}));

@@ -2,6 +2,12 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 
 const read = (path) => readFile(path, "utf8");
+/** The open conversation: its screen, its parts and its sending and voice code. */
+const readChatRoom = async () => (await Promise.all([
+  "src/screens/ChatRoomScreen.tsx", "src/chat/outbox.ts", "src/chat/useChatRoom.ts", "src/chat/useVoiceRecorder.ts", "src/chat/voicePlayer.ts",
+  "src/chat/components/Composer.tsx", "src/chat/components/MediaViewer.tsx", "src/chat/components/MessageBubble.tsx", "src/chat/components/VoiceMessage.tsx",
+  "src/chat/components/MessageMenu.tsx", "src/chat/components/ForwardSheet.tsx", "src/chat/components/Avatar.tsx", "src/chat/forward.ts",
+].map(read))).join("\n");
 const checks = [];
 async function check(name, fn) {
   try { await fn(); checks.push({ name, result: "PASS" }); console.log(`PASS ${name}`); }
@@ -159,12 +165,12 @@ await check("OTA updates are checked, downloaded and applied without employee ac
 await check("Profile shows the installed version and can update or install from there", async () => {
   const [profile, card] = await Promise.all([
     read("src/screens/ProfileScreen.tsx"),
-    read("src/components/AppVersionCard.tsx"),
+    read("src/screens/AppVersionScreen.tsx"),
   ]);
-  assert.match(profile, /<AppVersionCard \/>/);
+  assert.match(profile, /navigate\("AppVersion"\)/);
   assert.match(card, /ENV\.APP_VERSION/);
   assert.match(card, /runVisibleUpdate\(\)/);
-  assert.match(card, /<AppUpdateCard inset \/>/);
+  assert.match(card, /<AppUpdateCard \/>/);
 });
 
 await check("a silent server wake restarts stopped tracking and sends queued positions", async () => {
@@ -385,10 +391,9 @@ await check("production Android manifest blocks unnecessary overlay storage and 
 });
 
 await check("production packages use ABI targeting, R8, resource shrinking, and compact assets", async () => {
-  const [eas, hardening, home, discover, nav] = await Promise.all([
+  const [eas, hardening, discover, nav] = await Promise.all([
     read("eas.json"),
     read("plugins/withProductionAndroidHardening.js"),
-    read("src/screens/HomeScreen.tsx"),
     read("src/screens/DiscoverScreen.tsx"),
     read("src/components/FieldBottomNav.tsx"),
   ]);
@@ -397,7 +402,6 @@ await check("production packages use ABI targeting, R8, resource shrinking, and 
   assert.match(hardening, /android\.enableMinifyInReleaseBuilds["']?:\s*["']true/);
   assert.match(hardening, /android\.enableShrinkResourcesInReleaseBuilds["']?:\s*["']true/);
   assert.match(hardening, /expo\.useLegacyPackaging["']?:\s*["']true/);
-  assert.match(home, /emerald-brass-shower-hero-v2\.webp/);
   assert.match(discover, /prestige-faucet-discover\.webp/);
   assert.match(nav, /@expo\/vector-icons\/Feather/);
 });
@@ -449,7 +453,7 @@ await check("standard Android consent and runtime permission flow is explicit", 
     read("src/screens/ConsentScreen.tsx"),
     read("src/notifications/service.ts"),
     read("src/calls/CallProvider.tsx"),
-    read("src/screens/ChatRoomScreen.tsx"),
+    readChatRoom(),
     read("App.tsx"),
     read("src/config/env.ts"),
     read("app.config.js"),
@@ -461,7 +465,10 @@ await check("standard Android consent and runtime permission flow is explicit", 
   assert.doesNotMatch(nativeModule, /RestrictionsManager|DevicePolicyManager|applicationRestrictions/);
   assert.match(permissions, /requestForegroundPermissionsAsync\(\)[\s\S]*requestBackgroundPermissionsAsync\(\)/);
   assert.doesNotMatch(permissions, /verifyEnterpriseDevice/);
-  assert.match(consent, /Agree and set up work access/);
+  assert.match(consent, /Agree and continue/);
+  assert.match(consent, /Read the full location policy/);
+  assert.match(consent, /disclosureItems\.map/);
+  assert.match(consent, /\{CONSENT_COPY\}/);
   assert.match(consent, /requestTrackingPermissions\(\)/);
   assert.doesNotMatch(consent, /requestRecordingPermissionsAsync|configureNativeCalling/);
   assert.match(consent, /requestNotificationPermission\(\)/);
@@ -513,12 +520,20 @@ await check("phase 4 calls support lock-screen delivery and network recovery", a
   assert.match(manifest, /android:turnScreenOn="true"/);
   assert.match(app, /registerIncomingCallBackgroundTask/);
   assert.match(nativeCalling, /displayIncomingCall/);
-  assert.match(nativeCalling, /backToForeground/);
+  // The other mode needs two permissions this app does not have; Android then
+  // ignores every call and covers the call screen with a permission question.
+  assert.match(nativeCalling, /selfManaged:\s*true/);
+  assert.match(calls, /openFromAlert/);
   assert.match(backgroundCall, /Notifications\.registerTaskAsync/);
-  assert.match(backgroundCall, /CHAT_CALL_INCOMING/);
+  assert.match(await read("src/calls/incomingAlert.ts"), /raw\.type !== "CHAT_CALL_INCOMING"/);
+  assert.match(backgroundCall, /readIncomingCall\(payload\)/);
+  assert.match(backgroundCall, /CHAT_CALL_ENDED/);
   const callkeepPatch = await read("scripts/patch-react-native-callkeep-android.mjs");
   assert.match(callkeepPatch, /HARRINGTON_NEW_ARCH_CALLKEEP_V1/);
   assert.match(callkeepPatch, /TurboModule parser rejects two @ReactMethod exports/);
+  // Closing the app after a call must never end location tracking.
+  assert.match(callkeepPatch, /"HARRINGTON_KEEP_TRACKING_V1", endsTheApp/);
+  assert.match(nativeCalling, /sessionsAllowed[\s\S]*!closingIsSafe\) return false/);
   assert.match(calls, /NetInfo\.addEventListener/);
   assert.match(calls, /iceRestart:\s*true/);
   assert.match(calls, /call:diagnostic/);
@@ -617,24 +632,25 @@ await check("Native sign-in isolates shared-network failures without exposing th
 });
 
 await check("Professional Manrope typography is bundled and applied across mobile surfaces", async () => {
-  const [app, typography, login, home, visits, chat, chatRoom, discover, profile, consent, bottomNav, ui] = await Promise.all([
+  const [app, typography, login, home, visits, chat, chatRoom, discover, profile, consent, bottomNav, ui, appearance] = await Promise.all([
     read("App.tsx"),
     read("src/theme/typography.ts"),
     read("src/screens/LoginScreen.tsx"),
     read("src/screens/HomeScreen.tsx"),
     read("src/screens/VisitsScreen.tsx"),
     read("src/screens/ChatScreen.tsx"),
-    read("src/screens/ChatRoomScreen.tsx"),
+    readChatRoom(),
     read("src/screens/DiscoverScreen.tsx"),
     read("src/screens/ProfileScreen.tsx"),
     read("src/screens/ConsentScreen.tsx"),
     read("src/components/FieldBottomNav.tsx"),
     read("src/components/ui.tsx"),
+    read("src/screens/AppearanceScreen.tsx"),
   ]);
   assert.match(app, /useFonts\(fontAssets\)/);
   assert.doesNotMatch(typography, /CormorantGaramond/);
   assert.match(typography, /Manrope_800ExtraBold/);
-  for (const source of [login, home, visits, chat, chatRoom, discover, profile, consent, bottomNav, ui]) {
+  for (const source of [login, home, visits, chat, chatRoom, discover, profile, consent, bottomNav, ui, appearance]) {
     assert.match(source, /fonts\./);
     assert.doesNotMatch(source, /fontFamily:\s*"serif"/);
   }
@@ -651,11 +667,9 @@ await check("Home work area and bottom navigation respect live device context", 
   const bottomNav = await read("src/components/FieldBottomNav.tsx");
   assert.match(home, /useFocusEffect/);
   assert.match(home, /refreshCurrentPlace/);
-  assert.match(home, /CURRENT WORK AREA/);
-  assert.doesNotMatch(home, /CURRENT LOCATION/);
-  assert.match(home, /name="briefcase"/);
-  assert.match(home, /name="calendar"/);
-  assert.doesNotMatch(home, /ASSIGNED BASE/);
+  assert.match(home, /title=\{currentPlace\}/);
+  assert.match(home, /icon="map-pin"/);
+  assert.match(home, /icon="calendar"/);
   assert.match(bottomNav, /useSafeAreaInsets/);
   assert.match(bottomNav, /Math\.max\(insets\.bottom, 8\)/);
   assert.match(bottomNav, /paddingBottom: bottomInset/);
@@ -672,13 +686,14 @@ await check("Mobile about surfaces retain the developer reference", async () => 
 });
 
 await check("Profile and chat image uploads use scoped picker access and resilient native transports", async () => {
-  const [uploads, protectedImage, profile, home, chatList, chat] = await Promise.all([
+  const [uploads, protectedImage, profile, home, chatList, chat, avatar] = await Promise.all([
     read("src/api/uploads.ts"),
     read("src/components/AuthenticatedImage.tsx"),
-    read("src/screens/ProfileScreen.tsx"),
+    read("src/screens/ProfileDetailsScreen.tsx"),
     read("src/screens/HomeScreen.tsx"),
     read("src/screens/ChatScreen.tsx"),
-    read("src/screens/ChatRoomScreen.tsx"),
+    readChatRoom(),
+    read("src/chat/components/Avatar.tsx"),
   ]);
   assert.match(uploads, /manipulateAsync/);
   assert.match(uploads, /SaveFormat\.JPEG/);
@@ -700,7 +715,9 @@ await check("Profile and chat image uploads use scoped picker access and resilie
   assert.match(protectedImage, /Paths\.cache/);
   assert.match(protectedImage, /Authorization: `Bearer \$\{accessToken\}`/);
   assert.match(protectedImage, /await refresh\(\)/);
-  for (const source of [profile, home, chatList, chat]) assert.match(source, /AuthenticatedImage/);
+  for (const source of [avatar, chat]) assert.match(source, /AuthenticatedImage/);
+  for (const source of [profile, home]) assert.match(source, /<Avatar /);
+  assert.match(chatList, /photoKey=\{/);
   assert.doesNotMatch(profile + home + chatList + chat, /<Image[^>]+api\/(?:photos|chat-attachments)[^>]+Authorization/);
 });
 
@@ -725,8 +742,8 @@ await check("Offline-first app mutations are durable and automatically retried",
     read("src/storage/database.ts"),
     read("src/sync/offlineQueue.ts"),
     read("src/sync/service.ts"),
-    read("src/screens/ProfileScreen.tsx"),
-    read("src/screens/ChatRoomScreen.tsx"),
+    read("src/screens/ProfileDetailsScreen.tsx"),
+    readChatRoom(),
   ]);
   assert.match(database, /pending_mutations/);
   assert.match(database, /app_cache/);
@@ -752,11 +769,11 @@ await check("Push alerts are opt-in, device scoped and backed by the production 
   assert.match(app, /registerPushNotifications\(\)/);
   assert.match(callProvider, /addNotificationResponseReceivedListener/);
   assert.match(callProvider, /getLastNotificationResponseAsync/);
-  assert.match(screen, /Enable device alerts/);
+  assert.match(screen, /Alerts on this phone/);
 });
 
 await check("Enhanced chat supports search replies forwarding voice receipts and offline sending", async () => {
-  const [screen, types] = await Promise.all([read("src/screens/ChatRoomScreen.tsx"), read("src/chat/types.ts")]);
+  const [screen, types] = await Promise.all([readChatRoom(), read("src/chat/types.ts")]);
   assert.match(screen, /Search this conversation/);
   assert.match(screen, /replyToMessageId/);
   assert.match(screen, /forwardedFromMessageId/);
@@ -764,7 +781,13 @@ await check("Enhanced chat supports search replies forwarding voice receipts and
   assert.match(screen, /mediaTypes: \["images", "videos"\]/);
   assert.match(screen, /useVideoPlayer/);
   assert.match(screen, /<VideoView/);
-  assert.match(screen, /Read \$\{item\.delivery\?\.readByCount/);
+  assert.match(screen, /Seen by \$\{item\.delivery\?\.readByCount/);
+  assert.match(screen, /action: "REACT"/);
+  assert.match(screen, /<ForwardSheet/);
+  assert.match(screen, /inverted/);
+  assert.match(screen, /Go to the newest message/);
+  assert.match(screen, /isMeteringEnabled: true/);
+  assert.match(screen, /openOutbox\(\)/);
   assert.match(types, /"PENDING" \| "DELIVERED" \| "READ"/);
 });
 
@@ -826,10 +849,29 @@ await check("device-health evidence includes hardware identity for administrator
 });
 
 await check("chat keeps work-context metadata private from the employee message bubble", async () => {
-  const room = await read("src/screens/ChatRoomScreen.tsx");
+  const room = await readChatRoom();
   assert.doesNotMatch(room, /Visit context confirmed|visitContextText|styles\.visitContext/);
   assert.match(room, /getMessageLocationSnapshot\(\)/);
   assert.match(room, /locationMode: location \? "WORK_SESSION_AUTO"/);
+});
+
+await check("every screen takes its colours from the theme and the look can be changed in Profile", async () => {
+  const files = [
+    "App.tsx",
+    ...["Login", "Consent", "Home", "Visits", "Chat", "ChatRoom", "Discover", "Profile", "ProfileDetails", "Notifications", "Performance", "Appearance", "AppVersion", "BackgroundLocation"].map((name) => `src/screens/${name}Screen.tsx`),
+    ...["ui", "Dial", "FieldBottomNav", "LocationOffGate", "UpdateOverlay", "AppUpdateCard", "SyncStatus", "NotificationAccessCard", "TrackingReliabilityCard"].map((name) => `src/components/${name}.tsx`),
+    ...["Avatar", "ChatSheet", "Composer", "ForwardSheet", "MessageMenu", "RecorderRow", "TypingDots", "VoiceMessage", "Waveform"].map((name) => `src/chat/components/${name}.tsx`),
+    "src/calls/CallScreen.tsx",
+  ];
+  for (const file of files) assert.doesNotMatch(await read(file), /#[0-9A-Fa-f]{6}\b|rgba?\(/, file);
+  const [app, profile, theme, appearance, navigation] = await Promise.all([
+    read("App.tsx"), read("src/screens/ProfileScreen.tsx"), read("src/theme/index.tsx"), read("src/screens/AppearanceScreen.tsx"), read("src/navigation/index.tsx"),
+  ]);
+  assert.match(app, /<ThemeKeeper \/>/);
+  assert.match(profile, /navigate\("Appearance"\)/);
+  assert.match(navigation, /component=\{AppearanceScreen\}/);
+  assert.match(appearance, /setAppearance\(\{ mode: item\.mode \}\)/);
+  assert.match(theme, /themeFor\(choice\)/);
 });
 
 await check("Performance and staged roadmap features are reachable", async () => {

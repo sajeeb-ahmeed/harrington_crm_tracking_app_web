@@ -59,12 +59,13 @@ export async function POST(request: Request) {
         lastSeenAt: new Date(),
       } },
     );
+    const callAlerts = platform === "android" ? Math.max(0, Math.min(100, Math.trunc(Number(body.callAlerts)) || 0)) : 0;
     const existing = await PushDevice.findOne({ ...dataScope, deviceId });
     if (existing) {
-      await PushDevice.updateOne({ id: existing.id }, { $set: { expoPushToken, platform, appVersion: String(body.appVersion || "").slice(0, 30), buildNumber: Number(body.buildNumber) || null, enabled: true, lastSeenAt: new Date() } });
+      await PushDevice.updateOne({ id: existing.id }, { $set: { expoPushToken, platform, callAlerts, appVersion: String(body.appVersion || "").slice(0, 30), buildNumber: Number(body.buildNumber) || null, enabled: true, lastSeenAt: new Date() } });
       return Response.json({ registered: true });
     }
-    await PushDevice.create({ id: randomUUID(), userId: actor.id, deviceId, expoPushToken, platform, appVersion: String(body.appVersion || "").slice(0, 30), buildNumber: Number(body.buildNumber) || null, enabled: true, lastSeenAt: new Date() });
+    await PushDevice.create({ id: randomUUID(), userId: actor.id, deviceId, expoPushToken, platform, callAlerts, appVersion: String(body.appVersion || "").slice(0, 30), buildNumber: Number(body.buildNumber) || null, enabled: true, lastSeenAt: new Date() });
     return Response.json({ registered: true }, { status: 201 });
   } catch (error) {
     return jsonError(error, "Could not update mobile alerts.");

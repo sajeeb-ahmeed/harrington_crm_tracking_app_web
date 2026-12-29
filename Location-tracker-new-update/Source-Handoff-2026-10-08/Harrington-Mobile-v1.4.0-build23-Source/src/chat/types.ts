@@ -14,6 +14,8 @@ export type ChatAttachment = {
   filename: string;
   mimeType: string;
   sizeBytes: number;
+  /** Set while the file is still only on this phone. */
+  localUri?: string;
 };
 
 export type ChatConversation = {
@@ -30,6 +32,9 @@ export type ChatConversation = {
     text: string;
     createdAt: string;
     senderId?: string;
+    kind?: "TEXT" | "CALL";
+    attachmentIds?: string[];
+    call?: { status: "COMPLETED" | "MISSED" | "DECLINED" | "CANCELLED" } | null;
   } | null;
 };
 
@@ -57,6 +62,8 @@ export type ChatMessage = {
   } | null;
   sender?: ChatPerson | null;
   attachments?: ChatAttachment[];
+  /** One emoji per person, by user id. */
+  reactions?: Record<string, string>;
   delivery?: {
     state: "PENDING" | "DELIVERED" | "READ" | "FAILED";
     deliveredAt?: string | null;

@@ -12,8 +12,15 @@ type PushMessage = {
 
 const endpoint = "https://exp.host/--/api/v2/push/send";
 
-export async function sendPushToUsers(userIds: string[], message: PushMessage) {
-  const devices = await PushDevice.find({ userId: { $in: [...new Set(userIds)] }, enabled: true }).select("id expoPushToken").lean();
+/** Restricts a message to phones that ring by themselves from a silent message, or to the others. */
+type CallAlertFilter = { ringsBySilentPush?: boolean };
+
+const matchesCallAlerts = (device: { callAlerts?: number }, filter: CallAlertFilter) =>
+  filter.ringsBySilentPush === undefined || filter.ringsBySilentPush === Number(device.callAlerts || 0) >= 1;
+
+export async function sendPushToUsers(userIds: string[], message: PushMessage, filter: CallAlertFilter = {}) {
+  const devices = (await PushDevice.find({ userId: { $in: [...new Set(userIds)] }, enabled: true }).select("id expoPushToken callAlerts").lean())
+    .filter((device) => matchesCallAlerts(device, filter));
   if (!devices.length) return { attempted: 0 };
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), 8_000);
@@ -54,9 +61,10 @@ export async function sendPushToUsers(userIds: string[], message: PushMessage) {
 export async function sendSilentPushToUsers(
   userIds: string[],
   data: Record<string, unknown>,
-  { deviceId, ttlSeconds = 120 }: { deviceId?: string; ttlSeconds?: number } = {},
+  { deviceId, ttlSeconds = 120, ...filter }: { deviceId?: string; ttlSeconds?: number } & CallAlertFilter = {},
 ) {
-  const devices = await PushDevice.find({ userId: { $in: [...new Set(userIds)] }, enabled: true, ...(deviceId ? { deviceId } : {}) }).select("id expoPushToken").lean();
+  const devices = (await PushDevice.find({ userId: { $in: [...new Set(userIds)] }, enabled: true, ...(deviceId ? { deviceId } : {}) }).select("id expoPushToken callAlerts").lean())
+    .filter((device) => matchesCallAlerts(device, filter));
   if (!devices.length) return { attempted: 0 };
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), 8_000);

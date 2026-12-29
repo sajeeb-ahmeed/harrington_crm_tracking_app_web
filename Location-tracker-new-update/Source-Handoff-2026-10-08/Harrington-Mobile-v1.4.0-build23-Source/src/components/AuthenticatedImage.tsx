@@ -37,7 +37,7 @@ function removeFile(file: File) {
 async function downloadWithCurrentToken(path: string, destination: File): Promise<string> {
   if (!Session.isFresh()) await refresh();
   let accessToken = Session.getAccess();
-  if (!accessToken) throw new Error("A signed-in session is required to load this image.");
+  if (!accessToken) throw new Error("A signed-in session is required to load this file.");
 
   const download = () => File.downloadFileAsync(
     `${ENV.BASE_URL}${path}`,
@@ -61,8 +61,9 @@ async function downloadWithCurrentToken(path: string, destination: File): Promis
   }
 }
 
-async function loadProtectedImage(path: string, cacheKey: string): Promise<string> {
-  const destination = new File(Paths.cache, cacheFilename(cacheKey, path));
+/** Downloads a file that needs the signed-in session once, then serves the phone's own copy. */
+export async function loadProtectedFile(path: string, filename: string): Promise<string> {
+  const destination = new File(Paths.cache, filename);
   if (destination.exists && (destination.size ?? 0) > 0) return destination.uri;
   removeFile(destination);
 
@@ -76,6 +77,8 @@ async function loadProtectedImage(path: string, cacheKey: string): Promise<strin
   activeDownloads.set(requestKey, pending);
   return pending;
 }
+
+const loadProtectedImage = (path: string, cacheKey: string) => loadProtectedFile(path, cacheFilename(cacheKey, path));
 
 export function AuthenticatedImage({ cacheKey, onLoadError, path, style, ...props }: Props) {
   const [localUri, setLocalUri] = useState<string | null>(null);
