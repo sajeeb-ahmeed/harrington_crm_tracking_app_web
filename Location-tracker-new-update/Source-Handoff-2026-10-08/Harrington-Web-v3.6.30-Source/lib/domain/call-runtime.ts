@@ -8,6 +8,7 @@ import {
 } from "@/db/models";
 import { audit } from "@/lib/audit";
 import { requiresActiveMobileChatSession } from "@/lib/domain/mobile-chat-session";
+import { logger } from "@/lib/logger";
 import { notifyUsers } from "@/lib/notify";
 import { PERMISSIONS } from "@/lib/permissions";
 import { sendPushToUsers, sendSilentPushToUsers } from "@/lib/push";
@@ -381,7 +382,9 @@ function sendPlainAlert(callId: string): void {
   const silent = [...call.participants.values()]
     .filter((item) => item.status === "INVITED" && !call.ringingUserIds.has(item.userId))
     .map((item) => item.userId);
-  if (silent.length) void sendPushToUsers(silent, plainCallAlert(call), { ringsBySilentPush: true }).catch(() => undefined);
+  if (!silent.length) return;
+  logger.info({ event: "call_plain_alert", callId, phones: silent.length }, "A called phone did not confirm ringing.");
+  void sendPushToUsers(silent, plainCallAlert(call), { ringsBySilentPush: true }).catch(() => undefined);
 }
 
 function presentCall(call: ActiveCall) {

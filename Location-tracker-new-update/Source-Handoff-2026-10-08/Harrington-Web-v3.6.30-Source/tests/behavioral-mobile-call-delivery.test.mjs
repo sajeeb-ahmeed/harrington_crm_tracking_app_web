@@ -100,3 +100,22 @@ test("company-device push ownership is reconciled during handover and logout", a
   assert.match(auth, /revokePushDevice\(accessToken\)/);
   assert.match(auth, /action: "UNREGISTER"/);
 });
+
+test("chat notices wake a sleeping phone and pop up on its screen", async () => {
+  const [chat, notify, push, mobile] = await Promise.all([
+    read("app/api/chat/route.ts"),
+    read("lib/notify.ts"),
+    read("lib/push.ts"),
+    readMobile("src/notifications/service.ts"),
+  ]);
+  // Android holds an ordinary push back until a sleeping phone is used again.
+  assert.match(chat, /const CHAT_PUSH = \{ priority: "high", channelId: "operations" \}/);
+  const notices = chat.split("\n").filter((line) => line.includes("await notifyUsers("));
+  assert.equal(notices.length, 4);
+  for (const line of notices) assert.match(line, /push: CHAT_PUSH/);
+  assert.match(notify, /priority: input\.push\?\.priority \?\?/);
+  assert.match(mobile, /setNotificationChannelAsync\("operations"/);
+  // Nobody waits for a push, so what Expo refuses must reach the log.
+  assert.match(push, /event: "push_refused"/);
+  assert.match(push, /event: "push_failed"/);
+});

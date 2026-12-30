@@ -14,6 +14,8 @@ export async function createNotification(input: {
   entityId?: string | null;
   /** false: web panel only, for events too frequent or too technical for a phone. */
   push?: false | {
+    /** "high" wakes a sleeping phone. Without it Android may hold the notification back until the phone is used. */
+    priority?: "high";
     body?: string;
     data?: Record<string, unknown>;
     channelId?: string;
@@ -47,7 +49,7 @@ export async function createNotification(input: {
       entityId: input.entityId ?? null,
       ...(input.push?.data || {}),
     },
-    priority: input.priority === "CRITICAL" || input.priority === "HIGH" ? "high" : "default",
+    priority: input.push?.priority ?? (input.priority === "CRITICAL" || input.priority === "HIGH" ? "high" : "default"),
     channelId: input.push?.channelId,
     categoryId: input.push?.categoryId,
     ttlSeconds: input.push?.ttlSeconds,

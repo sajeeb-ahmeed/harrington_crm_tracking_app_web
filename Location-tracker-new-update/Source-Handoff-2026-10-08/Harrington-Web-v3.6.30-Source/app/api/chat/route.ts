@@ -13,14 +13,18 @@ import { AccessError, getActor, hasPermission, requirePermission } from "@/lib/a
 import { PERMISSIONS, resolvePermissions, scopedEmployeeIds } from "@/lib/permissions";
 import { normalizeGeo } from "@/lib/geo";
 import { audit } from "@/lib/audit";
+import { errorFields, logger } from "@/lib/logger";
 import { notifyUsers } from "@/lib/notify";
 import { emitRealtime } from "@/lib/realtime";
 import { boundedPage, jsonError, parsePositiveInt } from "@/lib/request";
 import { withTransaction } from "@/db/mysql";
 import { writeCheckpoint } from "@/lib/domain/checkpoint-tracking";
 import { presentMessageLocation } from "@/lib/domain/chat-location";
-import { parseReaction, reactionUpdate } from "@/lib/domain/chat-reactions";
+import { parseReaction, reactionNotice, reactionUpdate } from "@/lib/domain/chat-reactions";
 import { requiresActiveMobileChatSession } from "@/lib/domain/mobile-chat-session";
+
+/** Chat notices must reach a phone that is asleep in a pocket, and pop up on its screen. */
+const CHAT_PUSH = { priority: "high", channelId: "operations" } as const;
 
 export const runtime = "nodejs";
 
@@ -195,7 +199,7 @@ export async function POST(request: Request) {
         await ConversationMember.insertMany(memberIds.map((userId) => ({ id: randomUUID(), conversationId: id, userId, role: userId === actor.id ? "ADMIN" : "MEMBER", joinedAt: new Date(), lastReadAt: userId === actor.id ? new Date() : null, muted: false })), { session });
         return created.toObject();
       });
-      await notifyUsers(memberIds.filter((idValue) => idValue !== actor.id), { type: "CHAT_GROUP_ADDED", title: `Added to ${name}`, message: `${actor.name} added you to a Harrington group conversation.`, entityType: "CONVERSATION", entityId: id });
+      await notifyUsers(memberIds.filter((idValue) => idValue !== actor.id), { type: "CHAT_GROUP_ADDED", title: `Added to ${name}`, message: `${actor.name} added you to a Harrington group conversation.`, entityType: "CONVERSATION", entityId: id, push: CHAT_PUSH });
       await audit({ actorUserId: actor.id, action: "CHAT_GROUP_CREATED", entityType: "CONVERSATION", entityId: id, detail: `Created group “${name}” with ${memberIds.length} members.` });
       emitRealtime("conversation:updated", { conversationId: id, action: "GROUP_CREATED" }, memberIds.map((userId) => `user:${userId}`));
       return Response.json({ conversation }, { status: 201 });
@@ -300,7 +304,7 @@ export async function POST(request: Request) {
       emitRealtime("message:location", { conversationId, messageId: id, location }, locationViewerIds.map((userId) => `user:${userId}`));
       emitRealtime("location:update", { employeeId: actor.id, messageId: id, source: "MANUAL_PING", ...location }, [`location:${actor.id}`]);
     }
-    await notifyUsers(recipients, { type: "CHAT_MESSAGE", title: conversation.type === "GROUP" ? conversation.name : actor.name, message: text || (location ? "Shared a location snapshot." : "Shared an attachment."), entityType: "CONVERSATION", entityId: conversationId });
+    await notifyUsers(recipients, { type: "CHAT_MESSAGE", title: conversation.type === "GROUP" ? conversation.name : actor.name, message: text || (location ? "Shared a location snapshot." : "Shared an attachment."), entityType: "CONVERSATION", entityId: conversationId, push: CHAT_PUSH });
     await audit({ actorUserId: actor.id, action: "CHAT_MESSAGE_CREATED", entityType: "MESSAGE", entityId: id, detail: `Sent a message${location ? " with a GPS snapshot" : ""}.` });
     return Response.json({ message: responsePayload }, { status: 201 });
   } catch (error) {
@@ -332,10 +336,13 @@ export async function PATCH(request: Request) {
         return Response.json({ error: "Check in from Harrington Field before reacting to messages." }, { status: 409 });
       }
       const messageId = String(body.messageId || "");
-      const message = await Message.findOneAndUpdate({ id: messageId, conversationId, deletedAt: null }, reactionUpdate(actor.id, emoji), { new: true });
+      const before = await Message.findOne({ id: messageId, conversationId, deletedAt: null }).lean();
+      const message = before && await Message.findOneAndUpdate({ id: messageId, conversationId, deletedAt: null }, reactionUpdate(actor.id, emoji), { new: true });
       if (!message) return Response.json({ error: "This message is no longer available." }, { status: 404 });
       const reactions = message.reactions || {};
       emitRealtime("message:reaction", { conversationId, messageId, reactions }, [`conversation:${conversationId}`]);
+      // The reaction is stored; telling the author must not make it fail.
+      await notifyAboutReaction(actor, emoji, before, conversation).catch((error) => logger.warn(errorFields(error), "Reaction notification failed"));
       return Response.json({ messageId, reactions });
     }
     requirePermission(actor, PERMISSIONS.CHAT_GROUP_MANAGE);
@@ -356,7 +363,7 @@ export async function PATCH(request: Request) {
           );
         });
         conversation.memberIds.push(userId);
-        await notifyUsers([userId], { type: "CHAT_GROUP_ADDED", title: `Added to ${conversation.name}`, message: `${actor.name} added you to this group conversation.`, entityType: "CONVERSATION", entityId: conversationId });
+        await notifyUsers([userId], { type: "CHAT_GROUP_ADDED", title: `Added to ${conversation.name}`, message: `${actor.name} added you to this group conversation.`, entityType: "CONVERSATION", entityId: conversationId, push: CHAT_PUSH });
         await audit({ actorUserId: actor.id, action: "CHAT_GROUP_MEMBER_ADDED", entityType: "CONVERSATION", entityId: conversationId, detail: `Added ${target.name} to “${conversation.name}”.` });
         emitRealtime("conversation:updated", { conversationId, action: "MEMBER_ADDED" }, conversation.memberIds.map((memberId) => `user:${memberId}`));
       }
@@ -379,6 +386,20 @@ export async function PATCH(request: Request) {
   } catch (error) {
     return jsonError(error, "Could not manage chat.");
   }
+}
+
+async function notifyAboutReaction(
+  actor: { id: string; name: string },
+  emoji: string,
+  message: Parameters<typeof reactionNotice>[0]["message"] & { attachmentIds?: string[] },
+  conversation: { id: string; type: string; name?: string | null; memberIds: string[] },
+): Promise<void> {
+  const attachment = !message.text && message.attachmentIds?.length
+    ? await Attachment.findOne({ id: message.attachmentIds[0] }).select("mimeType").lean()
+    : null;
+  const notice = reactionNotice({ actor, emoji, message, mimeType: attachment?.mimeType, conversation });
+  if (!notice) return;
+  await notifyUsers([notice.userId], { type: "CHAT_REACTION", title: notice.title, message: notice.message, entityType: "CONVERSATION", entityId: conversation.id, push: CHAT_PUSH });
 }
 
 function directConversationKey(firstUserId: string, secondUserId: string): string { return [firstUserId, secondUserId].sort().join(":"); }
