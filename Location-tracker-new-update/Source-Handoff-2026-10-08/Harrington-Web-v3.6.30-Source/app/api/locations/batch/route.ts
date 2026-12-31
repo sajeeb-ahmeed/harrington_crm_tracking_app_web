@@ -11,7 +11,8 @@ import { CheckpointBatchBody } from "@/lib/schemas";
 import { parseJsonBody } from "@/lib/validation";
 import { resolveDeviceConsent } from "@/lib/domain/location-consent";
 import { logger } from "@/lib/logger";
-import { existingLocationClientPointIds } from "@/lib/domain/location-store";
+import { lateRoute } from "@/lib/domain/late-route";
+import { existingLocationClientPointIds, locationRows } from "@/lib/domain/location-store";
 import { recordDeviceHealth } from "@/lib/domain/device-health";
 import { recordTrackingAnomaly } from "@/lib/domain/tracking-anomaly";
 import { mergeLocationSequences } from "@/lib/domain/location-sequence";
@@ -162,6 +163,19 @@ export async function POST(request: Request) {
           missing: tracking.missingSequenceNumbers ?? [],
         }, reportedSequences);
 
+    // Positions older than the last stored one fill holes in the route. They
+    // never change the live position, the current place or the work zone.
+    const storedUntilMs = lastCapturedMs;
+    const isLate = (capturedMs: number) => capturedMs <= storedUntilMs && capturedMs >= attendanceStartMs;
+    const lateTimes = points.map((point) => new Date(point.location.capturedAt).getTime()).filter(isLate);
+    const route = lateTimes.length
+      ? lateRoute(await locationRows({
+          employeeId: actor.id,
+          capturedAt: { $gte: new Date(lateTimes[0] - STATIONARY_EVIDENCE_INTERVAL_MS), $lte: new Date(lateTimes.at(-1)!) },
+        }), { minMovement, anchorMs: STATIONARY_EVIDENCE_INTERVAL_MS })
+      : null;
+    let filled = 0;
+
     for (const point of points) {
       if (knownIds.has(point.clientPointId) || seenIds.has(point.clientPointId)) {
         skipped.push({ clientPointId: point.clientPointId, reason: "duplicate" });
@@ -185,11 +199,17 @@ export async function POST(request: Request) {
         rejected.push({ clientPointId: point.clientPointId, reason: "outside_attendance_window", retryable: false });
         continue;
       }
-      if (lastCapturedMs && capturedMs <= lastCapturedMs) {
+      const late = isLate(capturedMs);
+      const spot = { latitude: point.location.latitude, longitude: point.location.longitude, capturedAt: point.location.capturedAt };
+      if (late && !route?.needs(spot)) {
+        skipped.push({ clientPointId: point.clientPointId, reason: "below_movement_threshold" });
+        continue;
+      }
+      if (!late && lastCapturedMs && capturedMs <= lastCapturedMs) {
         skipped.push({ clientPointId: point.clientPointId, reason: "not_newer_than_last_persisted" });
         continue;
       }
-      if (lastLoc) {
+      if (!late && lastLoc) {
         const moved = distanceMeters(lastLoc, { latitude: point.location.latitude, longitude: point.location.longitude });
         const stationaryAnchorDue = !lastCapturedMs || capturedMs - lastCapturedMs >= STATIONARY_EVIDENCE_INTERVAL_MS;
         if (moved < minMovement && !stationaryAnchorDue) {
@@ -207,11 +227,24 @@ export async function POST(request: Request) {
           trackingSessionId: tracking.id,
           userAgent: request.headers.get("user-agent") || "",
           allowHistorical: true,
+          late,
           clientPointId: point.clientPointId,
           offlineSync: receivedAt.getTime() - capturedMs > 30_000,
           sequenceNumber: point.sequenceNumber ?? null,
           receivedAt,
         });
+        if (checkpoint.suspicionFlags?.length) {
+          anomalies.push({
+            flags: checkpoint.suspicionFlags,
+            point: { latitude: checkpoint.latitude, longitude: checkpoint.longitude, accuracy: checkpoint.accuracy, capturedAt: checkpoint.capturedAt },
+          });
+        }
+        if (late) {
+          route?.add(spot);
+          acceptedIds.push(point.clientPointId);
+          filled += 1;
+          continue;
+        }
         lastLoc = { latitude: checkpoint.latitude, longitude: checkpoint.longitude };
         lastCapturedMs = new Date(checkpoint.capturedAt).getTime();
         if (zonesActive) {
@@ -239,12 +272,6 @@ export async function POST(request: Request) {
           speedMetersPerSecond: checkpoint.speedMetersPerSecond ?? null,
           headingDegrees: checkpoint.headingDegrees ?? null,
         });
-        if (checkpoint.suspicionFlags?.length) {
-          anomalies.push({
-            flags: checkpoint.suspicionFlags,
-            point: { latitude: checkpoint.latitude, longitude: checkpoint.longitude, accuracy: checkpoint.accuracy, capturedAt: checkpoint.capturedAt },
-          });
-        }
       } catch (error) {
         // A duplicate can still race the preflight query. Treat that as a resolved
         // idempotent event; all other database/runtime failures fail the request so
@@ -256,6 +283,8 @@ export async function POST(request: Request) {
         throw error;
       }
     }
+
+    if (filled) logger.info({ employeeId: actor.id, route: "locations:batch", filled, late: lateTimes.length }, "Late positions added to the route");
 
     let latestForRealtime: { latitude: number; longitude: number; accuracy: number; capturedAt: Date; source: string; placeLabel?: string | null; speedMetersPerSecond?: number | null; headingDegrees?: number | null } | null = null;
     if (!historicalRecovery && newestReportedPoint) {

@@ -70,6 +70,8 @@ export async function writeCheckpoint(input: {
   client?: ClientRecord | null;
   userAgent?: string;
   allowHistorical?: boolean;
+  /** A newer position is already stored: this one must not become the current place. */
+  late?: boolean;
   clientPointId?: string | null;
   offlineSync?: boolean;
   sequenceNumber?: number | null;
@@ -128,7 +130,7 @@ export async function writeCheckpoint(input: {
     isMocked: input.location.isMocked === true,
     createdAt: new Date(),
   });
-  if (place?.id && input.trackingSessionId) {
+  if (place?.id && input.trackingSessionId && !input.late) {
     await TrackingSession.updateOne(
       { id: input.trackingSessionId, employeeId: input.employeeId },
       { $set: { lastPlaceId: place.id } },
